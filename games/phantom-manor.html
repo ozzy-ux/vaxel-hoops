@@ -1,0 +1,897 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Phantom Manor</title>
+<meta name="claude:search" content="Phantom Manor is a 3D voxel arcade party game in a haunted moonlit courtyard. Four voxel animals dodge chasing ghosts around gravestones. Any living player caught by a ghost turns into a ghost too and hunts the remaining survivors. Last living animal wins.">
+<link rel="stylesheet" href="../fonts/fonts.css">
+<link rel="stylesheet" href="../game-common.css">
+<style>
+:root{color-scheme:dark;--bg:#110D22;--ink:#132238;--muted:#415673;--panel:rgba(244,248,255,.94);--line:rgba(19,34,56,.18);--pill-bg:rgba(244,248,255,.82);--pill-me-bg:rgba(255,255,255,.96);--pip-off:rgba(19,34,56,.2);--tag-bg:#FACC15;--tag-ink:#132238;--btn-bg:rgba(255,255,255,.85);--btn-border:rgba(255,255,255,.25);--rot-bg:#110D22;--rot-ink:#fff;--rot-sub:#A5F3FC;--big-shadow:#132238;--big-glow:rgba(0,0,0,.6);--pop-color:#34D399;--pop-stroke:#132238;--pop-shadow:rgba(19,34,56,.45);--panel-shadow:0 22px 48px rgba(0,0,0,.48);--go-bg:rgba(255,255,255,.28);--go-on-bg:rgba(255,255,255,.48);--go-border:rgba(255,255,255,.45);--knob-bg:#34D399;--knob-shadow:#059669}
+.pill.out{opacity:.55;background:rgba(165,243,252,.78)}
+.tag.gh{background:#67E8F9;color:#083344}
+#flash{position:fixed;inset:0;pointer-events:none;background:#34D399;opacity:0;z-index:25}
+</style><script src="../bridge.js"></script></head><body>
+<div id="stage"></div><div id="tags"></div><div id="hud"></div><div id="info" hidden></div>
+<div id="big"></div><div id="flash"></div>
+<div id="panel"></div>
+<div id="go" hidden><i id="knob"></i></div>
+<button id="fs" type="button" aria-label="Fullscreen" hidden>&#x26F6;</button>
+<button id="mu" type="button" aria-label="Sound">&#x1F50A;</button>
+<div id="rot"><svg viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"><rect x="19" y="6" width="26" height="52" rx="5"/><path d="M29 51h6"/></svg><b>Rotate your phone</b><span>Turn your phone sideways to play in landscape mode</span></div>
+<script src="../vendor/three.min.js"></script>
+<script src="../voxel-shared.js"></script>
+<script>
+(function(){
+const VS=window.VoxelShared,{ZCOL,PIVOT,PARENT,ANIMALS,EXPR_LABELS:EXPRS,BLINKS,ZPX,eyesFor,mouthFor,fxFor,buildRig:build,hash3:hash,createRigAnim,defaultPoseTarget,poseIdle,poseRun,poseStun,poseWin,stepRigAnim}=VS;
+const cube=new THREE.BoxGeometry(1,1,1), plate=new THREE.BoxGeometry(1,1,0.28), zGeo=new THREE.BoxGeometry(0.92,0.92,0.92);
+const M4=new THREE.Matrix4(), COL=new THREE.Color();
+
+function partMesh(cells,pv,seed,mat){
+  const list=[];
+  cells.forEach((c,k)=>{const [x,y,z]=k.split(',').map(Number);
+    const hidden=cells.has((x+1)+','+y+','+z)&&cells.has((x-1)+','+y+','+z)&&cells.has(x+','+(y+1)+','+z)&&cells.has(x+','+(y-1)+','+z)&&cells.has(x+','+y+','+(z+1))&&cells.has(x+','+y+','+(z-1));
+    if(!hidden)list.push([x,y,z,c]);});
+  const mesh=new THREE.InstancedMesh(cube,mat,list.length);
+  list.forEach(([x,y,z,c],j)=>{M4.makeTranslation(x+0.5-pv[0],y+0.5-pv[1],z+0.5-pv[2]);mesh.setMatrixAt(j,M4);
+    COL.setHex(c).multiplyScalar(0.93+hash(x+seed,y,z)*0.1);mesh.setColorAt(j,COL);});
+  return mesh;
+}
+function plateMesh(px,zLayer,mat){
+  const pv=PIVOT.head, mesh=new THREE.InstancedMesh(plate,mat,px.length);
+  px.forEach(([x,y,c],j)=>{M4.makeTranslation(x+0.5-pv[0],y+0.5-pv[1],zLayer+1+0.14-pv[2]);mesh.setMatrixAt(j,M4);COL.setHex(c);mesh.setColorAt(j,COL);});
+  mesh.visible=false; return mesh;
+}
+function makeZ(mat){
+  const mesh=new THREE.InstancedMesh(zGeo,mat,ZPX.length);
+  ZPX.forEach(([x,y],j)=>{M4.makeTranslation(x-1.5,y-1.5,0);mesh.setMatrixAt(j,M4);COL.setHex(ZCOL);mesh.setColorAt(j,COL);});
+  const g=new THREE.Group(); g.add(mesh); g.visible=false; return g;
+}
+function setExpr(a,e){
+  if(a.expr){a.eyes[a.expr].visible=false;a.mouth[a.expr].visible=false;if(a.fx[a.expr])a.fx[a.expr].visible=false;}
+  a.eyes.blink.visible=false; a.blinking=0;
+  a.expr=e; a.eyes[e].visible=true; a.mouth[e].visible=true; if(a.fx[e])a.fx[e].visible=true;
+}
+
+/* ================= PHANTOM MANOR (HAUNTED COURTYARD) ================= */
+const SC=.37, HALF_W=25, HALF_D=18, PSP=19.5, GH_SP=23.5, WINS=3, HUB_IDS=['p1','p2','bot1','bot2'];
+const targetWins=()=>window.PartyBridge&&PartyBridge.inHub?1:WINS;
+const R=Math.random, wr=a=>Math.atan2(Math.sin(a),Math.cos(a)), $=id=>document.getElementById(id), cl=(v,a,b)=>Math.max(a,Math.min(b,v));
+const reduce=matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+let fighters=[], bits=[], npcGhosts=[], props=[], humanCount=1, hubCfg=null, elimOrder=[], ctrl=null;
+let mode='menu', clock=0, mt=0, ct=3, shown=0, last=0, D=84, ts=1, shake=0, round=1, infoS='';
+let hauntNotified=false;
+
+const stage=$('stage'), hud=$('hud'), tags=$('tags'), info=$('info'), big=$('big'), panel=$('panel'), go=$('go'), flash=$('flash');
+const isSoftwareGl=VS.detectSoftwareGl(true);
+let loop;
+const renderer=VS.createRenderer(THREE,{stage,isSoftwareGl,getScene:()=>scene,onContextLost:()=>loop&&loop.pause(),onContextRestored:()=>{last=performance.now();loop&&loop.resume();},onDispose:()=>{ctrl&&ctrl.destroy&&ctrl.destroy();removeEventListener('resize',layout);}});
+
+const scene=new THREE.Scene();
+scene.background=new THREE.Color(0x110D22);
+scene.fog=new THREE.Fog(0x110D22,180,450);
+
+const camera=new THREE.PerspectiveCamera(36,1,1,1200);
+const CAMDIR=new THREE.Vector3(0,.62,.785).normalize(), camTgt=new THREE.Vector3(), V=new THREE.Vector3();
+const hemi=new THREE.HemisphereLight(0xA598FF,0x221C3E,.88); scene.add(hemi);
+const moon=new THREE.DirectionalLight(0xD8E2FF,.72); moon.position.set(-45,105,65); scene.add(moon);
+
+const ground=new THREE.Mesh(new THREE.PlaneGeometry(1600,1600),new THREE.MeshLambertMaterial({color:0x131B26}));
+ground.rotation.x=-Math.PI/2; ground.position.y=-.5; scene.add(ground);
+
+function layout(){
+  camera.aspect=innerWidth/innerHeight; camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth,innerHeight);
+  D=Math.max(78,84/(.62*camera.aspect));
+}
+function scr(x,y,z){V.set(x,y,z).project(camera);return[(V.x+1)/2*innerWidth,(1-V.y)/2*innerHeight];}
+function aim(){
+  const sk=reduce?0:shake;
+  camTgt.set((R()-.5)*sk,0,(R()-.5)*sk);
+  camera.position.copy(camTgt).addScaledVector(CAMDIR,D);
+  camera.lookAt(camTgt); camera.updateMatrixWorld();
+}
+
+const bx=new THREE.BoxGeometry(1,1,1), LM={}, VM=new THREE.MeshLambertMaterial({vertexColors:true});
+const MT=c=>LM[c]||(LM[c]=new THREE.MeshLambertMaterial({color:c}));
+function merged(list){
+  const P=[],N=[],C=[],I=[],cc=new THREE.Color();let o=0;
+  list.forEach(([w,h,d,x,y,z,c])=>{
+    const g=bx.clone();g.scale(w,h,d);g.translate(x,y,z);cc.setHex(c);
+    const p=g.attributes.position.array,n=g.attributes.normal.array,ix=g.index.array,vc=p.length/3;
+    for(let k=0;k<p.length;k++){P.push(p[k]);N.push(n[k]);}
+    for(let k=0;k<vc;k++)C.push(cc.r,cc.g,cc.b);
+    for(let k=0;k<ix.length;k++)I.push(ix[k]+o);o+=vc;g.dispose();
+  });
+  const G=new THREE.BufferGeometry();
+  G.setAttribute('position',new THREE.Float32BufferAttribute(P,3));
+  G.setAttribute('normal',new THREE.Float32BufferAttribute(N,3));
+  G.setAttribute('color',new THREE.Float32BufferAttribute(C,3));
+  G.setIndex(I);return G;
+}
+
+/* ---------- Haunted Manor Courtyard & Gothic Porch ---------- */
+(function buildManor(){
+  const L=[], b=(...a)=>L.push(a);
+
+  // Cobblestone courtyard grid
+  for(let ix=-6;ix<=6;ix++)for(let iz=-4;iz<=4;iz++){
+    const ck=(ix+iz)&1;
+    b(4,1,4,ix*4,-.5,iz*4,ck?0x2C2F48:0x23253A);
+  }
+  // Stone border curb
+  b(HALF_W*2+2,.8,1.5,0,-.1,HALF_D+.5,0x3B3E5E);
+  b(HALF_W*2+2,.8,1.5,0,-.1,-HALF_D-.5,0x3B3E5E);
+  b(1.5,.8,HALF_D*2,-HALF_W-.5,-.1,0,0x3B3E5E);
+  b(1.5,.8,HALF_D*2,HALF_W+.5,-.1,0,0x3B3E5E);
+
+  // Wrought-iron perimeter fences & corner stone pillars
+  [[-HALF_W,-HALF_D],[HALF_W,-HALF_D],[-HALF_W,HALF_D],[HALF_W,HALF_D]].forEach(([x,z])=>{
+    b(2.6,6.5,2.6,x,3.25,z,0x474B6E);
+    b(3.2,1,3.2,x,6.8,z,0x646A96);
+    b(.7,.8,.7,x,7.7,z,0x181A2B);
+    b(1.5,1.5,1.5,x,8.75,z,0xFBBF24);
+    b(1.1,1.1,1.1,x,8.75,z,0xFEF08A);
+    b(2.0,.45,2.0,x,9.7,z,0x181A2B);
+    b(1.0,.5,1.0,x,10.15,z,0x181A2B);
+  });
+  for(let x=-22;x<=22;x+=4){
+    b(.45,3.2,.45,x,1.6,HALF_D+.5,0x181A2B);
+    b(.45,3.2,.45,x,1.6,-HALF_D-.5,0x181A2B);
+  }
+  b(HALF_W*2,.4,.4,0,2.8,HALF_D+.5,0x181A2B);
+  b(HALF_W*2,.4,.4,0,2.8,-HALF_D-.5,0x181A2B);
+  for(let z=-14;z<=14;z+=4){
+    b(.45,3.2,.45,-HALF_W-.5,1.6,z,0x181A2B);
+    b(.45,3.2,.45,HALF_W+.5,1.6,z,0x181A2B);
+  }
+  b(.4,.4,HALF_D*2,-HALF_W-.5,2.8,0,0x181A2B);
+  b(.4,.4,HALF_D*2,HALF_W+.5,2.8,0,0x181A2B);
+
+  // Back Manor Mansion Wall + Gothic Porch & Glowing Windows (-Z)
+  b(48,2.2,8,0,.6,-25,0x353854); // steps/porch
+  b(42,16,10,0,9,-27,0x221E38); // main facade
+  b(16,22,12,0,12,-27,0x2B2645); // center spire tower
+  b(18,3,14,0,24,-27,0x161226); // spire roof
+  b(8,4.5,1,0,3.2,-21.8,0x4A2E1E); // heavy oak manor door
+  [-13,13].forEach(x=>{
+    b(2.2,10,2.2,x,5,-21.5,0x474B6E); // porch columns
+    b(4.5,7,.6,x,11,-21.8,0xF59E0B); // lit haunted windows
+  });
+  // Glowing top tower window
+  b(4,5,.6,0,15,-20.8,0x34D399);
+
+  // 4 Carved Courtyard Gravestones / Urns (jumpable or solid cover!)
+  [[-9.5,-6],[9.5,-6],[-9.5,6],[9.5,6]].forEach(([x,z])=>{
+    b(3.4,1.2,3.4,x,.6,z,0x474B6E);
+    b(2.4,2.8,1.8,x,2.6,z,0x646A96);
+    props.push({x,z,r:2.1});
+  });
+
+  // Twisted spooky dead trees outside fence
+  [[-33,-12],[33,-12],[-34,12],[34,12]].forEach(([x,z])=>{
+    const s=x<0?1:-1;
+    b(3.2,1.6,3.2,x,.8,z,0x2B213A);
+    b(2.2,11,2.2,x,5.5,z,0x2B213A);
+    b(1.6,4.5,1.6,x+s*.4,12,z,0x352847);
+    b(5.4,1.3,1.3,x+s*2.8,8.8,z,0x2B213A);
+    b(1.3,3.8,1.3,x+s*5.0,10.8,z,0x352847);
+    b(4.2,1.1,1.1,x-s*2.1,10.6,z+.6,0x2B213A);
+    b(1.1,3.0,1.1,x-s*3.8,12.2,z+.6,0x352847);
+  });
+
+  scene.add(new THREE.Mesh(merged(L),VM));
+})();
+
+/* ---------- Chasing NPC Ghosts (No safe lights — dodge & survive!) ---------- */
+const npcGhostGeo=(function(){
+  const W=[], w=(...a)=>W.push(a);
+  // Tall glowing voxel sheet body (matches thumbnail silhouette)
+  w(3.2,5.1,3.0, 0,5.35,0, 0xDDFBFF);
+
+  // Flared stepped lower skirt collar
+  w(4.0,.85,3.8, 0,2.45,0, 0xA5F3FC);
+
+  // 8 chunky pixelated hanging teeth (3 teeth with 2 gaps on all 4 sides)
+  w(.9,.75,.9,  -1.55,1.65, 1.45, 0x8CEEFF);
+  w(.85,.75,.9,  0,   1.65, 1.45, 0x8CEEFF);
+  w(.9,.75,.9,   1.55,1.65, 1.45, 0x8CEEFF);
+  w(.9,.75,.9,  -1.55,1.65,-1.45, 0x8CEEFF);
+  w(.85,.75,.9,  0,   1.65,-1.45, 0x8CEEFF);
+  w(.9,.75,.9,   1.55,1.65,-1.45, 0x8CEEFF);
+  w(.9,.75,.85, -1.55,1.65, 0,    0x8CEEFF);
+  w(.9,.75,.85,  1.55,1.65, 0,    0x8CEEFF);
+
+  // Short boxy forward-reaching arms
+  w(.85,.85,1.55, -1.9,4.55,.75, 0xC4F9FF);
+  w(.85,.85,1.55,  1.9,4.55,.75, 0xC4F9FF);
+
+  return merged(W);
+})();
+const npcGhostMat=new THREE.MeshLambertMaterial({vertexColors:true,transparent:true,opacity:.82,emissive:0x38BDF8,emissiveIntensity:.62});
+const npcEyesGeo=merged([
+  [.76,.92,.22, -.72,6.55,1.48, 0x164E63],
+  [.76,.92,.22,  .72,6.55,1.48, 0x164E63]
+]);
+const npcEyesMat=new THREE.MeshLambertMaterial({color:0x164E63});
+const npcAuraGeo=new THREE.RingGeometry(1.65,2.18,28);
+const npcAuraMat=new THREE.MeshBasicMaterial({color:0x67E8F9,transparent:true,opacity:.72,depthWrite:false});
+
+function spawnNpcGhost(x,z,sp){
+  const grp=new THREE.Group();
+  const body=new THREE.Mesh(npcGhostGeo,npcGhostMat);
+  const eyes=new THREE.Mesh(npcEyesGeo,npcEyesMat);
+  const aura=new THREE.Mesh(npcAuraGeo,npcAuraMat);
+  aura.rotation.x=-Math.PI/2; aura.position.y=-1.15;
+  grp.add(body,eyes,aura);
+  grp.position.set(x,1.4,z);
+  grp.scale.setScalar(.05);
+  scene.add(grp);
+  const g={grp,body,aura,x,z,vx:0,vz:0,h:Math.atan2(-x,-z),sp,recoil:.65,spawnT:.45,ph:R()*6,idx:npcGhosts.length};
+  npcGhosts.push(g);
+  burst(x,3.5,z,14,[0x67E8F9,0xFFFFFF,0x34D399],16);
+  return g;
+}
+
+function clearNpcGhosts(){
+  npcGhosts.forEach(g=>scene.remove(g.grp));
+  npcGhosts=[];
+}
+
+/* ---------- Particles & Popups ---------- */
+const SHG=new THREE.CircleGeometry(1.75,20), SHM=new THREE.MeshBasicMaterial({color:0x080612,transparent:true,opacity:.48,depthWrite:false});
+function burst(x,y,z,n,cols,sp){
+  for(let i=0;i<n&&bits.length<200;i++){
+    const m=new THREE.Mesh(bx,MT(cols[i%cols.length])), a=R()*6.28, v=(.35+R()*.65)*sp, s=.45+R()*.65;
+    m.scale.setScalar(s); m.position.set(x,y,z); scene.add(m);
+    bits.push({m,vx:Math.cos(a)*v,vz:Math.sin(a)*v,vy:8+R()*14,t:0,s});
+  }
+}
+function popTxt(t,x,y,z,col){
+  const el=document.createElement('div'), [px,py]=scr(x,y,z);
+  el.className='pop'; el.textContent=t; if(col)el.style.color=col;
+  el.style.left=px+'px'; el.style.top=py+'px'; el.style.setProperty('--r',(R()*18-9)+'deg');
+  document.body.appendChild(el); setTimeout(()=>el.remove(),880);
+}
+function showBig(t,sm){
+  big.classList.toggle('event',!!sm);
+  big.textContent=t; big.style.fontSize='';
+  big.style.animation='none'; void big.offsetWidth; big.style.animation=(sm?'bigevent .85s':'bigpop .95s')+' ease-out forwards';
+}
+
+/* ---------- Fighters (Living -> Translucent Playful Ghosts when caught!) ---------- */
+const TINT={Rabbit:0xFF7FAE,Penguin:0x3E5BD6,Duck:0xFFB800};
+function mk(ai,k){
+  const a=ANIMALS[ai], parts=build(a.make,a.pal), root=new THREE.Group(); root.rotation.order='YXZ'; scene.add(root);
+  const fmat=new THREE.MeshLambertMaterial({color:0xffffff});
+  const g={};['body','legL','legR','armL','armR','head'].forEach(n=>{g[n]=new THREE.Group();if(parts[n])g[n].add(partMesh(parts[n],PIVOT[n],ai*97,fmat));});
+  Object.keys(g).forEach(n=>{const par=PARENT[n],pv=PIVOT[n];
+    if(par){const pp=PIVOT[par];g[n].position.set(pv[0]-pp[0],pv[1]-pp[1],pv[2]-pp[2]);g[par].add(g[n]);}else{g[n].position.set(pv[0],pv[1],pv[2]);root.add(g[n]);}
+    g[n].userData.base=g[n].position.clone();});
+  const f0=Object.assign({ey:14,my:10,ez:3,mz:3},a.face||{}),eyes={},mouth={},fx={};
+  EXPRS.concat([['blink']]).forEach(([e])=>{eyes[e]=plateMesh(eyesFor(e,f0.ey),f0.ez,fmat);g.head.add(eyes[e]);
+    if(e!=='blink'){mouth[e]=plateMesh(mouthFor(e,f0.my),f0.mz,fmat);g.head.add(mouth[e]);const px=fxFor(e,f0.ey,f0.my);if(px.length){fx[e]=plateMesh(px,3,fmat);g.head.add(fx[e]);}}});
+  const col=TINT[a.name]||Object.values(a.pal)[0], isHum=k<humanCount, sh=new THREE.Mesh(SHG,SHM); sh.rotation.x=-Math.PI/2; sh.position.y=.08; scene.add(sh);
+  const tag=document.createElement('div'); tag.className='tag'; tag.textContent=humanCount===2?(k===0?'P1':'P2'):'YOU'; if(isHum){if(humanCount===2){tag.style.background=k===0?'#2563EB':'#EF4444';tag.style.color='#fff';}tags.appendChild(tag);}
+  const zz=a.expr==='sleepy'?makeZ(fmat):null; if(zz)g.head.add(zz);
+  const hubId=HUB_IDS[k];
+  const hatId=(hubCfg&&window.PartyBridge)?PartyBridge.getPlayerHat(hubCfg,hubId):'none';
+  const hatMat=hatId!=='none'?new THREE.MeshLambertMaterial({vertexColors:true}):null;
+  const hatMesh=(hatMat&&window.PartyBridge)?PartyBridge.attachHat(THREE,g.head,a.name,hatId,hatMat):null;
+  const ph=R()*6;
+  return {k,zz,hatMat,hatMesh,st:0,name:a.name,idle:a.expr||'neutral',col,hex:'#'+col.toString(16).padStart(6,'0'),root,g,fmat,eyes,mouth,fx,sh,tag,expr:null,blinking:0,blinkIn:2,bl:0,score:0,ai:!isHum,humanIdx:isHum?k:-1,hubId,
+    sp:16.5+R()*2.8,err:.08+R()*.1,ph,rp:0,x:0,y:0,z:0,vx:0,vz:0,kx:0,kz:0,h:0,alive:true,ghost:false,win:false,stun:0,inv:0,spookCd:0,dashBuf:0,
+    transformT:0,dashT:0,recoilT:0,spookT:0,spin:0,q:0,qv:0,
+    aiT:0,tx:0,tz:0,ax:0,az:0,c:createRigAnim(ph),tgt:defaultPoseTarget()};
+}
+const face=(f,e)=>{if(f.expr!==e)setExpr(f,e);};
+
+function setGhostMode(f,on){
+  f.ghost=on;
+  f.g.legL.visible=!on; f.g.legR.visible=!on;
+  const baseLabel=humanCount===2?(f.k===0?'P1':'P2'):'YOU';
+  if(on){
+    f.alive=false;
+    if(elimOrder.indexOf(f.hubId)<0)elimOrder.push(f.hubId);
+    f.fmat.transparent=true; f.fmat.opacity=.58; f.fmat.emissive.setHex(0x22D3EE); f.fmat.needsUpdate=true;
+    if(f.hatMat){f.hatMat.transparent=true;f.hatMat.opacity=.58;f.hatMat.emissive.setHex(0x22D3EE);f.hatMat.needsUpdate=true;}
+    f.tag.textContent=baseLabel+' (GHOST)'; f.tag.classList.add('gh'); f.tag.style.background=''; f.tag.style.color='';
+  }else{
+    f.alive=true;
+    f.fmat.transparent=false; f.fmat.opacity=1; f.fmat.emissive.setHex(0x000000); f.fmat.needsUpdate=true;
+    if(f.hatMat){f.hatMat.transparent=false;f.hatMat.opacity=1;f.hatMat.emissive.setHex(0x000000);f.hatMat.needsUpdate=true;}
+    f.tag.textContent=baseLabel; f.tag.classList.remove('gh');
+    if(!f.ai&&humanCount===2){f.tag.style.background=f.k===0?'#2563EB':'#EF4444';f.tag.style.color='#fff';}
+  }
+}
+
+function reset(f,x,z){
+  setGhostMode(f,false);
+  Object.assign(f,{x,z,y:0,vx:0,vz:0,kx:0,kz:0,h:Math.atan2(-x,-z),win:false,stun:0,inv:0,spookCd:0,dashBuf:0,transformT:0,dashT:0,recoilT:0,spookT:0,spin:0,q:0,qv:0,aiT:R()*.12,tx:x,tz:z,ax:Math.sin(Math.atan2(-x,-z)),az:Math.cos(Math.atan2(-x,-z))});
+  Object.assign(f.c,defaultPoseTarget(),{walkPhase:0});
+  Object.assign(f.tgt,defaultPoseTarget());
+  f.root.visible=true; f.root.rotation.set(0,0,0); f.sh.visible=true; face(f,f.idle);
+}
+
+function infectPlayer(lv,gh){
+  if(!lv.alive||lv.ghost||lv.inv>0||lv.win)return;
+  setGhostMode(lv,true); lv.inv=.95; lv.stun=.48; lv.transformT=.48; lv.qv=-11;
+  if(gh)gh.recoil=.75;
+  SFX.possess(); shake=Math.max(shake,3.2); ts=.4;
+  burst(lv.x,4,lv.z,22,[0x34D399,0x67E8F9,0xFFFFFF],24);
+  popTxt(lv.ai?'GHOSTED!':'YOU\'RE A GHOST!',lv.x,9,lv.z,'#67E8F9');
+  if(!lv.ai&&!reduce){flash.style.transition='none';flash.style.opacity=.3;void flash.offsetWidth;flash.style.transition='opacity .4s';flash.style.opacity=0;}
+  updHud();
+}
+
+function newRound(menu){
+  bits.forEach(b=>scene.remove(b.m)); bits=[]; elimOrder=[];
+  clearNpcGhosts();
+  const baseSp=13.4+round*.7;
+  spawnNpcGhost(-18,-12,baseSp);
+  spawnNpcGhost(18,-12,baseSp*1.04);
+
+  hauntNotified=false;
+  const spots=[[-5,5],[5,5],[-5,-2],[5,-2]].sort(()=>R()-.5);
+  fighters.forEach((f,i)=>reset(f,spots[i][0],spots[i][1]));
+  ts=1; aim();
+  if(menu){mode='menu';}else{mode='count';ct=3;shown=0;}
+}
+
+function pick4(cfg){
+  if(cfg!==undefined)hubCfg=cfg;
+  fighters.forEach(f=>{scene.remove(f.root,f.sh);f.tag.remove();f.root.traverse(o=>{if(o.isInstancedMesh)o.dispose();});if(f.hatMesh)f.hatMesh.geometry.dispose();if(f.hatMat)f.hatMat.dispose();f.fmat.dispose();});
+  const ids=(window.PartyBridge&&hubCfg)?PartyBridge.pickAnimalIndices(ANIMALS,hubCfg):[...ANIMALS.keys()].sort(()=>R()-.5).slice(0,4);
+  fighters=ids.map((ai,k)=>mk(ai,k));
+  const tw=targetWins();
+  hud.innerHTML=fighters.map((f,i)=>`<div class="pill${f.ai?'':' me'}" id="p${i}"><div class="n"><span class="dot" style="background:${f.hex}"></span>${f.name}${f.ai?'':`<span class="ptag">${humanCount===2?(i===0?'P1':'P2'):'YOU'}</span>`}</div><div class="pips">${'<i class="pip"></i>'.repeat(tw)}</div></div>`).join('');
+  newRound(true);
+}
+
+function updHud(){
+  fighters.forEach((f,i)=>{
+    const p=$('p'+i); p.classList.toggle('out',!f.alive||f.ghost);
+    [...p.querySelectorAll('.pip')].forEach((e,j)=>e.classList.toggle('on',j<f.score));
+  });
+  const on=mode==='count'||mode==='play'||mode==='over';
+  info.hidden=!on;
+  if(on){
+    const ghTotal=npcGhosts.length+fighters.filter(f=>f.ghost).length;
+    const s='Round '+round+(mt>12?'  \u{1F47B} MIDNIGHT HAUNT':'')+'  \u2022  Ghosts '+ghTotal;
+    if(s!==infoS){infoS=s;info.textContent=s;}
+  }
+}
+
+/* ---------- Action (Ghost Dash) ---------- */
+function doAction(f){
+  if(!f.ghost||f.win||f.stun>0)return;
+  f.dashBuf=0;
+  if(f.spookCd>0)return;
+  f.spookCd=1.05;
+  f.dashT=.34;
+  f.qv=8;
+  const dx=Math.sin(f.h), dz=Math.cos(f.h);
+  f.kx+=dx*34; f.kz+=dz*34;
+  burst(f.x,2.5,f.z,8,[0x67E8F9,0xFFFFFF],14);
+  if(!f.ai)SFX.ghostDash();
+}
+
+/* ---------- AI (Committed 16-direction obstacle-aware fleeing & smooth ghost chase) ---------- */
+function aiThink(f,dt){
+  f.aiT-=dt;
+  if(f.aiT>0)return;
+
+  if(mode!=='play'){f.tx=f.x;f.tz=f.z;f.ax=0;f.az=0;f.aiT=.15;return;}
+
+  if(f.ghost){
+    f.aiT=.1+R()*.06;
+    let tgt=null, bd=999;
+    fighters.forEach(o=>{
+      if(!o.alive||o.ghost||o.win)return;
+      const d=Math.hypot(o.x-f.x,o.z-f.z);
+      if(d<bd){bd=d;tgt=o;}
+    });
+    if(tgt){
+      const dx=tgt.x-f.x, dz=tgt.z-f.z, d=Math.hypot(dx,dz)||1;
+      f.ax=dx/d; f.az=dz/d;
+      f.tx=tgt.x; f.tz=tgt.z;
+      if(bd<9&&f.spookCd<=0&&R()>.35)doAction(f);
+    }else{f.ax=0;f.az=0;}
+    return;
+  }
+
+  // Living AI: score 16 candidate escape directions with wall/gravestone lookahead & directional hysteresis
+  const threats=[];
+  npcGhosts.forEach(g=>threats.push(g));
+  fighters.forEach(o=>{if(o.ghost)threats.push(o);});
+
+  let nearD=999;
+  threats.forEach(g=>{
+    const d=Math.hypot(g.x-f.x,g.z-f.z);
+    if(d<nearD)nearD=d;
+  });
+
+  const curA=(Math.hypot(f.ax,f.az)>.1)?Math.atan2(f.ax,f.az):f.h;
+  let bestScore=-1e9, bestAx=Math.sin(curA), bestAz=Math.cos(curA);
+  const DIRS=16, look1=7.5, look2=14.5;
+  const maxX=HALF_W-3.0, maxZ=HALF_D-3.0;
+
+  for(let i=0;i<DIRS;i++){
+    const ang=(i/DIRS)*Math.PI*2;
+    const ux=Math.sin(ang), uz=Math.cos(ang);
+    const p1x=f.x+ux*look1, p1z=f.z+uz*look1;
+    const p2x=f.x+ux*look2, p2z=f.z+uz*look2;
+    let sc=0;
+
+    // Wall & corner avoidance so bots run cleanly along the fence instead of getting trapped
+    const ox1=Math.max(0,Math.abs(p1x)-maxX), oz1=Math.max(0,Math.abs(p1z)-maxZ);
+    const ox2=Math.max(0,Math.abs(p2x)-maxX), oz2=Math.max(0,Math.abs(p2z)-maxZ);
+    sc-=(ox1+oz1)*4.5+(ox2+oz2)*1.8;
+    sc-=Math.hypot(p2x/HALF_W,p2z/HALF_D)*1.4;
+
+    // Gravestone clearance along path
+    for(let j=0;j<props.length;j++){
+      const p=props[j];
+      const d1=Math.hypot(p1x-p.x,p1z-p.z);
+      const dm=Math.hypot(f.x+ux*4-p.x,f.z+uz*4-p.z);
+      const md=Math.min(d1,dm);
+      if(md<p.r+2.4)sc-=(p.r+2.4-md)*7.5;
+    }
+
+    // Threat clearance using predicted ghost positions
+    for(let j=0;j<threats.length;j++){
+      const g=threats[j];
+      const gx=g.x+(g.vx||0)*.42, gz=g.z+(g.vz||0)*.42;
+      const d0=Math.hypot(f.x-gx,f.z-gz);
+      const d1=Math.hypot(p1x-gx,p1z-gz);
+      const d2=Math.hypot(p2x-gx,p2z-gz);
+      const md=Math.min(d1,d2);
+      sc+=Math.min(22,md)*.95;
+      if(d1<d0&&d0<16)sc-=(d0-d1)*1.3;
+      if(md<6.5)sc-=(6.5-md)*5.0;
+    }
+
+    // Keep slight spacing from other survivors
+    for(let j=0;j<fighters.length;j++){
+      const o=fighters[j];
+      if(o===f||!o.alive||o.ghost)continue;
+      const d1=Math.hypot(p1x-o.x,p1z-o.z);
+      if(d1<7.5)sc-=(7.5-d1)*.85;
+    }
+
+    // Directional commitment bonus prevents micro-oscillation and back-and-forth staggering
+    sc+=Math.cos(wr(ang-curA))*(nearD<8.5?3.2:5.2);
+    sc+=Math.sin(ang+f.ph)*.35;
+
+    if(sc>bestScore){bestScore=sc;bestAx=ux;bestAz=uz;}
+  }
+
+  f.ax=bestAx; f.az=bestAz;
+  f.tx=f.x+bestAx*12; f.tz=f.z+bestAz*12;
+  f.aiT=nearD<9?(.16+R()*.08):(.26+R()*.14);
+}
+
+/* ---------- Movement & Physics ---------- */
+function step(f,dt){
+  f.inv-=dt; f.stun-=dt;
+  f.spookCd=Math.max(0,f.spookCd-dt);
+  f.dashBuf=Math.max(0,f.dashBuf-dt);
+  f.transformT=Math.max(0,f.transformT-dt);
+  f.dashT=Math.max(0,f.dashT-dt);
+  f.recoilT=Math.max(0,f.recoilT-dt);
+  f.spookT=Math.max(0,f.spookT-dt);
+
+  if(f.dashBuf>0&&f.ghost&&!f.win&&f.stun<=0)doAction(f);
+  if(f.ghost&&f.dashT>0&&R()<dt*28)burst(f.x,2.6,f.z,1,[0x67E8F9,0xE0F2FE],6);
+
+  if(f.stun>0||f.win||mode!=='play'){
+    f.vx=0; f.vz=0;
+  }else if(f.ai){
+    aiThink(f,dt);
+    const spTarget=f.ghost?GH_SP*.92:f.sp;
+    const k=1-Math.exp(-(f.ghost?9:7.5)*dt);
+    f.vx+=(f.ax*spTarget-f.vx)*k;
+    f.vz+=(f.az*spTarget-f.vz)*k;
+  }else{
+    const st=ctrl?ctrl.getStick(f.humanIdx):{m:0,a:0};
+    const m=st.m<.12?0:Math.min(1,st.m/.72);
+    const sp=f.ghost?GH_SP:PSP;
+    f.vx=Math.sin(st.a)*m*sp; f.vz=Math.cos(st.a)*m*sp;
+  }
+
+  const kd=Math.exp(-5.2*dt);
+  let nx=f.x+(f.vx+f.kx)*dt, nz=f.z+(f.vz+f.kz)*dt;
+  f.kx*=kd; f.kz*=kd;
+
+  // Collide with gravestone pedestals (living only; ghosts float right through!)
+  if(!f.ghost){
+    props.forEach(p=>{
+      const dx=nx-p.x, dz=nz-p.z, d=Math.hypot(dx,dz);
+      if(d<p.r+1.2&&d>.01){
+        nx=p.x+dx/d*(p.r+1.2); nz=p.z+dz/d*(p.r+1.2);
+      }
+    });
+  }
+
+  // Solid courtyard fence boundary
+  nx=cl(nx,-HALF_W+1.5,HALF_W-1.5);
+  nz=cl(nz,-HALF_D+1.5,HALF_D-1.5);
+  f.x=nx; f.z=nz;
+
+  const sp=Math.hypot(f.vx,f.vz);
+  if(sp>1.2)f.h+=wr(Math.atan2(f.vx,f.vz)-f.h)*(1-Math.exp(-16*dt));
+}
+
+function bumps(){
+  for(let i=0;i<fighters.length;i++)for(let j=i+1;j<fighters.length;j++){
+    const a=fighters[i], b=fighters[j];
+    // Ghosts don't collide with each other, only living<->living or ghost->living!
+    if(a.ghost&&b.ghost)continue;
+    if(!a.ghost&&!b.ghost){
+      const dx=b.x-a.x, dz=b.z-a.z, d=Math.hypot(dx,dz);
+      if(d<3.2&&d>.01){
+        const nx=dx/d, nz=dz/d, ov=(3.2-d)/2;
+        a.x-=nx*ov; a.z-=nz*ov; b.x+=nx*ov; b.z+=nz*ov;
+        const sa=Math.hypot(a.vx,a.vz), sb=Math.hypot(b.vx,b.vz);
+        if(sa>11&&sa>sb+2.5){b.kx+=nx*24;b.kz+=nz*24;b.recoilT=.22;b.qv=9;SFX.bump();burst((a.x+b.x)/2,2,(a.z+b.z)/2,6,[0xFFFFFF,0xFACC15],12);}
+        else if(sb>11&&sb>sa+2.5){a.kx-=nx*24;a.kz-=nz*24;a.recoilT=.22;a.qv=9;SFX.bump();burst((a.x+b.x)/2,2,(a.z+b.z)/2,6,[0xFFFFFF,0xFACC15],12);}
+      }
+    }else{
+      // Ghost-converted player catches living survivor -> infects them into a ghost too!
+      const gh=a.ghost?a:b, lv=a.ghost?b:a;
+      if(lv.inv>0||lv.win||gh.stun>0)continue;
+      const dx=lv.x-gh.x, dz=lv.z-gh.z, d=Math.hypot(dx,dz);
+      if(d<3.2&&d>.01){
+        gh.stun=.45; gh.spookT=.55; gh.qv=-8;
+        infectPlayer(lv,null);
+      }
+    }
+  }
+}
+
+/* ---------- Chasing NPC Ghosts AI ---------- */
+function stepNpcGhosts(dt){
+  const ramp=1+Math.min(.38,mt*.016);
+  npcGhosts.forEach((g,idx)=>{
+    g.recoil=Math.max(0,g.recoil-dt);
+    g.spawnT=Math.max(0,g.spawnT-dt);
+    let tgt=null, best=999;
+    fighters.forEach(f=>{
+      if(!f.alive||f.ghost)return;
+      const d=Math.hypot(f.x-g.x,f.z-g.z);
+      if(d<best){best=d;tgt=f;}
+    });
+
+    const spMul=ramp*(g.recoil>0?.35:1);
+    if(tgt&&g.recoil<=0){
+      const dx=tgt.x-g.x, dz=tgt.z-g.z, d=Math.hypot(dx,dz)||1;
+      // Slight lateral weave so multiple ghosts fan out instead of stacking
+      const side=(idx%2?1:-1)*.22;
+      const ux=dx/d-(dz/d)*side, uz=dz/d+(dx/d)*side;
+      const ul=Math.hypot(ux,uz)||1;
+      g.vx+=(ux/ul*g.sp*spMul-g.vx)*(1-Math.exp(-5.2*dt));
+      g.vz+=(uz/ul*g.sp*spMul-g.vz)*(1-Math.exp(-5.2*dt));
+    }else{
+      g.vx*=Math.exp(-4*dt); g.vz*=Math.exp(-4*dt);
+    }
+
+    g.x=cl(g.x+g.vx*dt,-HALF_W+1.5,HALF_W-1.5);
+    g.z=cl(g.z+g.vz*dt,-HALF_D+1.5,HALF_D-1.5);
+
+    const gsp=Math.hypot(g.vx,g.vz);
+    if(gsp>1)g.h+=wr(Math.atan2(g.vx,g.vz)-g.h)*(1-Math.exp(-10*dt));
+
+    const spP=1-g.spawnT/.45;
+    const spawnS=g.spawnT>0?(spP<.75?spP/.75*1.15:1.15-(spP-.75)/.25*.15):1;
+    const chaseBoost=best<9&&g.recoil<=0?1:0;
+    const recTilt=g.recoil>0?-.32*(g.recoil/.75):0;
+    const breath=Math.sin(clock*5.2+g.ph)*.05;
+    g.grp.position.set(g.x,1.4+Math.sin(clock*3.8+g.ph)*.65+(g.recoil>0?.8*(g.recoil/.75):0),g.z);
+    g.grp.rotation.set(cl(gsp*.02,0,.36)+chaseBoost*.12+recTilt,g.h,Math.sin(clock*4.2+g.ph)*.1);
+    g.grp.scale.set(spawnS*(1-breath*.5-chaseBoost*.05),spawnS*(1+breath+chaseBoost*.06),spawnS*(1-breath*.5+chaseBoost*.12));
+    if(g.aura){
+      const ap=1+Math.sin(clock*6+g.ph)*.14+chaseBoost*.12;
+      g.aura.scale.setScalar(ap);
+    }
+
+    if(g.recoil<=0){
+      fighters.forEach(f=>{
+        if(!f.alive||f.ghost||f.inv>0)return;
+        if(Math.hypot(f.x-g.x,f.z-g.z)<3.1){
+          infectPlayer(f,g);
+        }
+      });
+    }
+  });
+}
+
+/* ---------- Poses ---------- */
+function pose(f,dt,t){
+  const c=f.c, g=f.g, tgt=f.tgt;
+  Object.assign(tgt,defaultPoseTarget());
+  let ex=f.idle, hop=0, rate=18, tilt=0;
+  f.spin=0;
+  const sp=Math.hypot(f.vx,f.vz);
+
+  let threatDist=99, threatYaw=0, preyDist=99, preyYaw=0;
+  if(!f.ghost){
+    npcGhosts.forEach(ng=>{
+      const d=Math.hypot(ng.x-f.x,ng.z-f.z);
+      if(d<threatDist){threatDist=d;threatYaw=cl(wr(Math.atan2(ng.x-f.x,ng.z-f.z)-f.h),-.9,.9);}
+    });
+    fighters.forEach(o=>{
+      if(!o.ghost)return;
+      const d=Math.hypot(o.x-f.x,o.z-f.z);
+      if(d<threatDist){threatDist=d;threatYaw=cl(wr(Math.atan2(o.x-f.x,o.z-f.z)-f.h),-.9,.9);}
+    });
+  }else{
+    fighters.forEach(o=>{
+      if(!o.alive||o.ghost)return;
+      const d=Math.hypot(o.x-f.x,o.z-f.z);
+      if(d<preyDist){preyDist=d;preyYaw=cl(wr(Math.atan2(o.x-f.x,o.z-f.z)-f.h),-.85,.85);}
+    });
+  }
+
+  if(f.transformT>0){
+    const p=1-f.transformT/.48, ease=1-(1-p)*(1-p);
+    f.spin=Math.PI*2*ease;
+    hop=Math.sin(p*Math.PI*.68)*2.2;
+    tilt=-.22*Math.sin(p*Math.PI);
+    tgt.lean=-.48*(1-p*.4); tgt.headPitch=-.32;
+    tgt.headRoll=Math.sin(t*44+f.ph)*.32; tgt.bodyRoll=Math.cos(t*36+f.ph)*.18;
+    tgt.armL_z=2.45; tgt.armR_z=2.45; tgt.armL_x=-.5; tgt.armR_x=-.5;
+    ex=p<.55?'panic':'dizzy'; rate=28;
+  }else if(f.ghost){
+    if(mode==='over'){
+      hop=.7+Math.sin(t*2.4+f.ph)*.25;
+      tgt.lean=.16; tgt.armL_z=.85; tgt.armR_z=.85; tgt.headPitch=.24;
+      ex='dizzy'; rate=12;
+    }else if(f.dashT>0){
+      const dp=f.dashT/.34;
+      hop=1.85+Math.sin(dp*Math.PI)*.75;
+      tgt.lean=.75*Math.sin(dp*Math.PI*.8+.3);
+      tgt.sz=1.16; tgt.sy=.88;
+      tgt.armL_x=-2.25; tgt.armR_x=-2.25; tgt.armL_z=.28; tgt.armR_z=.28;
+      tgt.armL_y=.18; tgt.armR_y=-.18;
+      tgt.headPitch=-.24; tgt.headYaw=preyDist<18?preyYaw*.6:0;
+      ex='fierce'; rate=30;
+    }else if(f.spookT>0){
+      hop=2.1+Math.abs(Math.sin(t*8))*.85;
+      tgt.armL_z=2.45; tgt.armR_z=2.45;
+      tgt.armL_x=-.4+Math.sin(t*16)*.35; tgt.armR_x=-.4-Math.sin(t*16)*.35;
+      tgt.bodyYaw=Math.sin(t*10)*.22; tgt.headRoll=Math.sin(t*12)*.16;
+      ex='smug'; rate=24;
+    }else if(f.stun>0){
+      poseStun(c,tgt,t);
+      hop=1.5+Math.sin(t*5+f.ph)*.35;
+      ex='dizzy'; rate=22;
+    }else{
+      const spN=Math.min(1.15,sp/GH_SP);
+      hop=1.55+Math.sin(t*4.2+f.ph)*.45;
+      tgt.lean=.14+.34*spN;
+      tgt.bodyRoll=Math.sin(t*3.4+f.ph)*.12;
+      tgt.bodyYaw=Math.sin(t*2.5+f.ph)*.14;
+      if(preyDist<10){
+        tgt.armL_x=-1.65+Math.sin(t*10)*.18; tgt.armR_x=-1.65-Math.sin(t*10)*.18;
+        tgt.armL_z=.55; tgt.armR_z=.55;
+        tgt.headYaw=preyYaw*.8;
+        ex='fierce';
+      }else{
+        tgt.armL_z=1.85+Math.sin(t*5.5+f.ph)*.3; tgt.armR_z=1.85-Math.sin(t*5.5+f.ph)*.3;
+        tgt.armL_x=-.82-spN*.35+Math.sin(t*4.5+f.ph)*.25;
+        tgt.armR_x=-.82-spN*.35-Math.sin(t*4.5+f.ph)*.25;
+        tgt.headYaw=preyDist<22?preyYaw*.7:Math.sin(t*2+f.ph)*.2;
+        ex=preyDist<16?'fierce':'smug';
+      }
+      rate=16;
+    }
+  }else if(f.win){
+    poseWin(c,tgt,t); tgt.legSpread=.14; ex='happy';
+    hop=Math.abs(Math.sin(t*5.5))*2.6;
+  }else if(f.recoilT>0){
+    poseStun(c,tgt,t);
+    tgt.lean=-.38; tgt.headPitch=-.25; tgt.armL_z=2.1; tgt.armR_z=2.1;
+    ex='surprised'; rate=26;
+  }else if(sp>1.2){
+    poseRun(c,tgt,t,dt,{spd:sp,maxSpd:PSP*1.15,strideBase:7.2,strideScale:.4,legAmp:1.18,armAmp:1,bounceAmp:1.5});
+    if(!f.ai&&mode==='play'){const s=Math.floor(c.walkPhase/Math.PI);if(s!==f.st){f.st=s;SFX.run();}}
+    if(threatDist<13.5){
+      tgt.headYaw=threatYaw*.82; tgt.armL_z=.72; tgt.armR_z=.72;
+      ex='panic';
+    }else{
+      ex='happy';
+    }
+  }else{
+    poseIdle(c,tgt,t,dt,{baseY:.16,breathAmp:.24,armOut:1.1,lookAmp:.42});
+    if(threatDist<15){
+      tgt.headYaw=threatYaw*.88; tgt.armL_z=2.05; tgt.armR_z=2.05;
+      tgt.legSpread=.16; tgt.bodyY+=Math.sin(t*24+f.ph)*.12;
+      ex='panic';
+    }else{
+      ex=f.idle;
+    }
+  }
+
+  face(f,ex);
+  f.blinkIn-=dt; if(f.blinkIn<0){f.blinkIn=2+R()*3;f.bl=.12;} f.bl-=dt;
+  const b=f.bl>0&&f.expr===f.idle&&!!BLINKS[f.expr]; f.eyes.blink.visible=b; if(BLINKS[f.expr])f.eyes[f.expr].visible=!b;
+
+  stepRigAnim(c,g,tgt,dt,rate);
+  f.qv+=(-140*f.q-10*f.qv)*dt; f.q+=f.qv*dt;
+
+  f.root.position.set(f.x,hop,f.z); f.root.rotation.set(tilt,f.h+f.spin,0);
+  const sy=Math.max(.4,c.sy*(1-.45*f.q)), sz=Math.max(.4,c.sz*(1+.25*f.q)), sx=1/Math.sqrt(sy*sz);
+  f.root.scale.set(SC*sx,SC*sy,SC*sz);
+  f.sh.visible=true; f.sh.position.set(f.x,.08,f.z); f.sh.scale.setScalar(Math.max(.35,1/(1+hop*.16)));
+  const[px,py]=scr(f.x,23.5*SC+hop,f.z); f.tag.style.transform=`translate(${px}px,${py}px) translate(-50%,-100%)`; f.tag.style.display='';
+  if(f.zz){const on=f.alive&&!f.ghost&&f.expr==='sleepy',ph=(t*.6+f.ph)%1;f.zz.visible=on;if(on){f.zz.position.set(4+ph*3,9+ph*7,0);f.zz.scale.setScalar(.4+ph*.5);}}
+}
+
+/* ---------- Flow & Main Loop ---------- */
+function showPanel(h,p,btn){
+  panel.innerHTML=`<h1>${h}</h1><p>${p}</p><div class="who">${fighters.map(f=>`<span class="chip${f.k?'':' me'}"><i class="dot" style="background:${f.hex}"></i>${f.name}${f.k?'':' (you)'}</span>`).join('')}</div><div class="row"><button id="play">${btn}</button><button id="shuf" class="ghost">Shuffle cast</button></div>`;
+  panel.hidden=false; $('play').onclick=start; $('shuf').onclick=()=>{pick4();intro();};
+}
+function intro(){showPanel('Phantom Manor','Ghosts prowl the moonlit courtyard with nowhere to hide! Run and dodge around gravestones. If a ghost catches you, you become a ghost too — release or press Space to dash and hunt the survivors!','Enter Courtyard');}
+function start(){if(mode!=='menu')return;panel.hidden=true;fighters.forEach(f=>f.score=0);round=1;newRound(false);}
+
+function declareWinnerNow(){
+  if(mode!=='play'&&mode!=='over')return;
+  if(window.PartyBridge)PartyBridge.setHumansOut(false);
+  const aliveSorted=fighters.filter(f=>f.alive&&!f.ghost).sort((a,b)=>b.score-a.score);
+  const ranks=aliveSorted.map(f=>f.hubId).concat(elimOrder.slice().reverse());
+  HUB_IDS.forEach(id=>{if(ranks.indexOf(id)<0)ranks.push(id);});
+  const w=aliveSorted[0]||fighters.slice().sort((a,b)=>b.score-a.score)[0];
+  if(w){w.win=true;w.score++;SFX.win();showBig(w.name+' wins!');}
+  if(window.PartyBridge&&PartyBridge.inHub){mode='done';PartyBridge.finish(ranks);}
+  else if(w){mode='menu';showPanel(w.name+' survived the manor!','Winner declared early! Dare enter again?','Haunt again');}
+}
+
+function tick(ms){
+  const dt=Math.min((ms-last)/1000||0,.05); last=ms; clock+=dt;
+  ts=Math.min(1,ts+dt*1.4); const sd=dt*ts;
+  shake*=Math.exp(-9*dt); if(shake<.05)shake=0;
+
+  if(mode==='menu'){
+    hemi.intensity=.68;
+    npcGhosts.forEach((g,idx)=>{
+      g.spawnT=Math.max(0,g.spawnT-dt);
+      const a=clock*(idx?-.65:.7)+idx*Math.PI;
+      const spP=1-g.spawnT/.45, s=g.spawnT>0?spP:1;
+      g.grp.position.set(Math.sin(a)*13,1.6+Math.sin(clock*3.4+idx)*.5,Math.cos(a)*9);
+      g.grp.rotation.set(.12,a+(idx?-Math.PI/2:Math.PI/2),Math.sin(clock*3.5+idx)*.08);
+      g.grp.scale.setScalar(s);
+    });
+  }
+
+  if(mode==='count'){
+    hemi.intensity=.68;
+    ct-=dt; const n=Math.ceil(ct);
+    if(n!==shown&&n>=1){shown=n;showBig(n);SFX.tick();}
+    if(ct<=0){mode='play';mt=0;showBig('SURVIVE!');SFX.go();}
+  }
+
+  if(mode==='play'){
+    mt+=sd;
+    if(!hauntNotified&&mt>12){
+      hauntNotified=true;
+      showBig('MIDNIGHT HAUNT!',1);
+      SFX.haunt();
+      hemi.intensity=.85;
+      burst(0,15,-20.5,18,[0x34D399,0x67E8F9,0xFFFFFF],20);
+      spawnNpcGhost(0,-14,14.5+round*.6);
+    }
+
+    fighters.forEach(f=>step(f,sd));
+    bumps();
+    stepNpcGhosts(sd);
+
+    const al=fighters.filter(f=>f.alive&&!f.ghost);
+    if(window.PartyBridge)PartyBridge.setHumansOut(al.length>=2&&fighters.every(f=>f.ai||!f.alive||f.ghost));
+    if(al.length<=1){
+      if(window.PartyBridge)PartyBridge.setHumansOut(false);
+      mode='over'; mt=0; const w=al[0];
+      if(w){w.win=true;w.score++;SFX.win();showBig(w.name+' wins!');burst(w.x,8,w.z,26,[0xFACC15,0x34D399,0x67E8F9],28);}
+      else showBig('Draw!');
+    }
+  }else if(mode==='over'){
+    if(window.PartyBridge)PartyBridge.setHumansOut(false);
+    mt+=dt;
+    const w=fighters.find(f=>f.win);
+    fighters.forEach(f=>{
+      step(f,dt);
+      if(w&&f!==w){
+        const dx=f.x-w.x, dz=f.z-w.z, d=Math.hypot(dx,dz)||.1;
+        if(d<5.2){
+          const push=Math.min(10*dt,5.2-d);
+          f.x=cl(f.x+(dx/d)*push,-HALF_W+1.5,HALF_W-1.5);
+          f.z=cl(f.z+(dz/d)*push,-HALF_D+1.5,HALF_D-1.5);
+        }
+      }
+    });
+    npcGhosts.forEach(g=>{
+      g.spawnT=Math.max(0,g.spawnT-dt);
+      g.vx*=Math.exp(-5*dt); g.vz*=Math.exp(-5*dt);
+      g.x=cl(g.x+g.vx*dt,-HALF_W+1.5,HALF_W-1.5);
+      g.z=cl(g.z+g.vz*dt,-HALF_D+1.5,HALF_D-1.5);
+      if(w){
+        const dx=g.x-w.x, dz=g.z-w.z, d=Math.hypot(dx,dz)||.1;
+        if(d<6){
+          const push=Math.min(10*dt,6-d);
+          g.x=cl(g.x+(dx/d)*push,-HALF_W+1.5,HALF_W-1.5);
+          g.z=cl(g.z+(dz/d)*push,-HALF_D+1.5,HALF_D-1.5);
+        }
+      }
+      const breath=Math.sin(clock*4+g.ph)*.04;
+      g.grp.position.set(g.x,1.1+Math.sin(clock*2.8+g.ph)*.4,g.z);
+      g.grp.rotation.set(-.08,g.h,Math.sin(clock*3+g.ph)*.06);
+      g.grp.scale.set(1-breath*.5,1+breath,1-breath*.5);
+    });
+    if(mt>2.6){
+      const tw=targetWins(), w=fighters.find(f=>f.score>=tw);
+      if(w||(window.PartyBridge&&PartyBridge.inHub&&fighters.filter(f=>f.alive&&!f.ghost).length===0)){
+        if(window.PartyBridge&&PartyBridge.inHub){
+          mode='done';
+          const ranks=fighters.filter(f=>f.alive&&!f.ghost).map(f=>f.hubId).concat(elimOrder.slice().reverse());
+          HUB_IDS.forEach(id=>{if(ranks.indexOf(id)<0)ranks.push(id);});
+          PartyBridge.finish(ranks);
+        }else if(w){mode='menu';showPanel(w.name+' survived the manor!','Best of '+tw+' rounds. Dare enter again?','Haunt again');}
+      }else{round++;newRound(false);}
+    }
+  }else{
+    if(window.PartyBridge)PartyBridge.setHumansOut(false);
+  }
+
+  for(let i=bits.length-1;i>=0;i--){
+    const b=bits[i], p=b.m.position; b.t+=dt; b.vy-=60*dt; p.x+=b.vx*dt; p.y+=b.vy*dt; p.z+=b.vz*dt;
+    if(p.y<=.25){p.y=.25;b.vy=0;b.vx*=.85;b.vz*=.85;}
+    b.m.rotation.x+=dt*7; b.m.scale.setScalar(Math.max(.01,b.s*(1-Math.max(0,b.t-.5)*2)));
+    if(b.t>1){scene.remove(b.m);bits.splice(i,1);}
+  }
+
+  aim(); fighters.forEach(f=>pose(f,dt,clock)); updHud(); renderer.render(scene,camera);
+}
+
+/* ---------- Web Audio SFX ---------- */
+const SFX={
+  tick:()=>tone(660,660,.12,'square',.07),
+  go:()=>{tone(880,880,.3,'square',.09);tone(1320,1320,.3,'square',.05);},
+  run:()=>noise(.06,600,1200,.03),
+  ghostDash:()=>tone(520,880,.18,'sine',.11),
+  possess:()=>{tone(240,80,.42,'sawtooth',.24);noise(.32,1200,280,.28);},
+  haunt:()=>{tone(180,310,.45,'sawtooth',.12);tone(185,120,.45,'sine',.14,.08);},
+  bump:()=>{tone(200,80,.12,'sine',.2);noise(.07,1400,400,.1);},
+  win:()=>[523,659,784,1047].forEach((f,i)=>tone(f,f,.2,'square',.08,i*.11))
+};
+const audio=VS.createAudio({muteBtn:$('mu')}),ac=audio.wake,tone=audio.tone,noise=audio.noise;
+
+/* ---------- Virtual Joystick (release = GHOST DASH) + Keyboard (Space / Enter / Right Shift) ---------- */
+const cv=renderer.domElement;
+[go,cv].forEach(el=>el.addEventListener('contextmenu',e=>e.preventDefault()));
+ctrl=window.PartyBridge?PartyBridge.createDualControls(cv,{
+  radius:48,
+  canControl:()=>mode==='count'||mode==='play',
+  onWakeAudio:ac,
+  onRelease:idx=>{if(mode==='play'&&fighters[idx]&&fighters[idx].ghost)fighters[idx].dashBuf=.16;},
+  onActionKey:idx=>{if(mode==='play'&&fighters[idx]&&fighters[idx].ghost)fighters[idx].dashBuf=.16;}
+}):{getStick:()=>({m:0,a:0})};
+addEventListener('keydown',e=>{ac();
+  if(e.code==='Space'||e.code==='Enter'){if(!panel.hidden&&e.code==='Enter'&&e.target.tagName==='BUTTON')return;if(!e.repeat&&!panel.hidden){e.preventDefault();start();}}});
+addEventListener('resize',layout);
+
+VS.bindFullscreen($('fs'));
+
+layout();
+if(window.PartyBridge){PartyBridge.onMute(m=>audio.setMuted(m));PartyBridge.onDeclareWinner(declareWinnerNow);}
+if(window.PartyBridge&&PartyBridge.inHub){
+  panel.hidden=true;
+  PartyBridge.onInit(cfg=>{
+    hubCfg=cfg;
+    humanCount=cfg.humanCount||1;
+    audio.setMuted(Boolean(cfg.muted));
+    pick4(cfg); start();
+  });
+}else{
+  pick4(); intro();
+}
+loop=VS.createLoop(renderer,isSoftwareGl,tick);
+loop.start();
+})();</script></body></html>

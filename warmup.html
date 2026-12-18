@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Warmup</title>
+    <link rel="stylesheet" href="./fonts/fonts.css" />
+    <link rel="stylesheet" href="./game-common.css" />
+    <script src="./bridge.js"></script>
+  </head>
+  <body>
+    <div id="stage"></div>
+    <script src="./vendor/three.min.js"></script>
+    <script src="./voxel-shared.js"></script>
+    <script>
+      (function () {
+        var stage = document.getElementById('stage');
+        try {
+          if (window.VoxelShared && window.THREE) {
+            var VS = window.VoxelShared;
+            var THREE = window.THREE;
+            var isSw = VS.detectSoftwareGl(true);
+            var scene = new THREE.Scene();
+            scene.fog = new THREE.Fog(0xA8DCF0, 100, 300);
+            var camera = new THREE.PerspectiveCamera(40, 1, 1, 500);
+            camera.position.set(0, 4, 10);
+            camera.lookAt(0, 0, 0);
+            scene.add(new THREE.HemisphereLight(0xFFFFFF, 0xC9B6A0, 0.9));
+            var sun = new THREE.DirectionalLight(0xFFFFFF, 0.58);
+            sun.position.set(-10, 20, 15);
+            scene.add(sun);
+
+            var boxGeo = new THREE.BoxGeometry(1, 1, 1);
+            var count = boxGeo.attributes.position.count;
+            var cols = new Float32Array(count * 3);
+            cols.fill(1);
+            boxGeo.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+            var mat = new THREE.MeshLambertMaterial({ vertexColors: true });
+
+            var mesh = new THREE.Mesh(boxGeo, mat);
+            scene.add(mesh);
+
+            var inst = new THREE.InstancedMesh(boxGeo, mat, 1);
+            inst.setMatrixAt(0, new THREE.Matrix4());
+            inst.instanceMatrix.needsUpdate = true;
+            scene.add(inst);
+
+            var renderer = VS.createRenderer(THREE, {
+              stage: stage,
+              isSoftwareGl: isSw,
+              getScene: function () {
+                return scene;
+              },
+            });
+            renderer.setSize(64, 64, false);
+            renderer.render(scene, camera);
+            VS.runDispose();
+          }
+        } catch (_) {
+          // Ignore warmup failure so parent stays clean
+        } finally {
+          if (window.parent && window.parent !== window) {
+            window.parent.postMessage(
+              { source: 'voxel-party-warmup', type: 'warmup:done' },
+              '*'
+            );
+          }
+        }
+      })();
+    </script>
+  </body>
+</html>

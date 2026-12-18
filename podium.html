@@ -1,0 +1,1046 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Tournament Podium</title>
+<link rel="stylesheet" href="fonts/fonts.css">
+<style>
+  :root {
+    --font-display: 'Fredoka', ui-rounded, system-ui, sans-serif;
+    --font-body: 'Plus Jakarta Sans', system-ui, sans-serif;
+  }
+  * { box-sizing: border-box; user-select: none; -webkit-user-select: none; }
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
+    background: radial-gradient(circle at 50% 34%, #257CFF 0%, #0D4AD1 56%, #06257D 100%);
+    font-family: var(--font-body);
+    color: #fff;
+  }
+  #stage { position: fixed; inset: 0; width: 100%; height: 100%; cursor: pointer; }
+  #match-pill {
+    position: fixed;
+    left: 50%;
+    top: calc(env(safe-area-inset-top, 0px) + 12px);
+    transform: translateX(-50%);
+    z-index: 15;
+    pointer-events: none;
+    padding: 5px 14px;
+    border-radius: 999px;
+    border: 2.5px solid #07193D;
+    background: rgba(7, 25, 61, 0.55);
+    box-shadow: 0 3px 0 rgba(7, 25, 61, 0.75);
+    font-family: var(--font-display);
+    font-weight: 700;
+    font-size: 13px;
+    letter-spacing: 0.04em;
+    color: #E0F2FE;
+    white-space: nowrap;
+  }
+  #match-pill.final {
+    background: #FFD426;
+    color: #241100;
+  }
+  #match-pill[hidden] { display: none; }
+  #tags { position: fixed; inset: 0; pointer-events: none; overflow: hidden; z-index: 10; }
+  .p-tag {
+    position: absolute; left: 0; top: 0;
+    transform: translate(-50%, -100%);
+    display: flex; flex-direction: column; align-items: center;
+    text-align: center;
+    transition: opacity 0.22s ease;
+  }
+  .p-pts {
+    display: inline-block;
+    font-family: var(--font-display);
+    font-weight: 800;
+    font-size: clamp(36px, 5.8vw, 56px);
+    line-height: 0.95;
+    color: #FFFFFF;
+    font-variant-numeric: tabular-nums;
+    -webkit-text-stroke: 3px #07193D;
+    paint-order: stroke fill;
+    text-shadow: 0 4px 0 #07193D, 0 8px 18px rgba(3, 17, 58, 0.45);
+    transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), color 0.2s ease;
+  }
+  .p-tag.is-leader .p-pts {
+    color: #FFD426;
+  }
+  .p-pts.bump {
+    transform: scale(1.26);
+  }
+  .p-name {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    margin-top: 2px;
+    padding: 2px 7px;
+    border-radius: 6px;
+    border: 1.5px solid #07193D;
+    background: rgba(7, 25, 61, 0.78);
+    font-family: var(--font-display);
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 1.1;
+    color: #fff;
+    white-space: nowrap;
+  }
+  .p-role {
+    padding: 1px 4px;
+    border-radius: 4px;
+    font-size: 9px;
+    font-weight: 800;
+    letter-spacing: 0.04em;
+    background: rgba(255, 255, 255, 0.14);
+    color: #BFDBFE;
+  }
+  .p-role.is-p1 { background: #FFD426; color: #241100; }
+  .p-role.is-p2 { background: #4ADE80; color: #052E16; }
+  @media (max-height: 520px) {
+    #match-pill { top: calc(env(safe-area-inset-top, 0px) + 8px); font-size: 12px; padding: 4px 12px; }
+    .p-pts { font-size: clamp(28px, 5vw, 40px); -webkit-text-stroke: 2.5px #07193D; }
+    .p-name { font-size: 10px; padding: 1px 5px; }
+  }
+</style>
+<script src="bridge.js"></script>
+</head>
+<body>
+<div id="stage"></div>
+<div id="match-pill" hidden></div>
+<div id="tags"></div>
+<script src="vendor/three.min.js"></script>
+<script src="voxel-shared.js"></script>
+<script>
+(function(){
+'use strict';
+const VS = window.VoxelShared;
+const {
+  ZCOL, PIVOT, PARENT, ANIMALS, EXPR_LABELS: EXPRS, BLINKS, ZPX,
+  eyesFor, mouthFor, fxFor, buildRig: build, hash3: hash,
+  createRigAnim, defaultPoseTarget, poseIdle, poseStun, poseWin, stepRigAnim
+} = VS;
+
+const reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+const stage = document.getElementById('stage');
+const tagsEl = document.getElementById('tags');
+const matchPillEl = document.getElementById('match-pill');
+const R = Math.random;
+const cl = (v, a, b) => Math.max(a, Math.min(b, v));
+
+const audio = VS.createAudio({ musicTheme: 'podium' });
+const SFX = {
+  land: () => audio.tone(175, 95, 0.08, 'triangle', 0.13),
+  jump: (i) => audio.tone(280 + i * 35, 520 + i * 45, 0.14, 'sine', 0.13),
+  tick: () => audio.tone(360, 260, 0.11, 'triangle', 0.12),
+  rise: (pts) => {
+    const base = 390 + pts * 120;
+    audio.tone(base, base * 1.32, 0.18, 'triangle', 0.16);
+  },
+  win1: () => [523.25, 659.25, 783.99, 1046.5].forEach((f, i) => audio.tone(f, f, 0.22, 'triangle', 0.17, i * 0.08)),
+  crown: () => [659.25, 783.99, 1046.5, 1318.5].forEach((f, i) => audio.tone(f, f, 0.25, 'sine', 0.16, i * 0.065)),
+  tap: (pitch) => audio.tone(360 * pitch, 580 * pitch, 0.1, 'triangle', 0.14),
+  confetti: () => audio.noise(0.12, 1600, 600, 0.09),
+};
+
+const isSoftwareGl = VS.detectSoftwareGl(true);
+let loop = null;
+let contextLostTimer = 0;
+function stopContextFallback() {
+  if (contextLostTimer) {
+    clearInterval(contextLostTimer);
+    contextLostTimer = 0;
+  }
+}
+const renderer = VS.createRenderer(THREE, {
+  stage,
+  isSoftwareGl,
+  rendererOpts: { alpha: true, antialias: !isSoftwareGl },
+  getScene: () => scene,
+  onContextLost: () => {
+    if (loop) loop.pause();
+    if (!contextLostTimer) {
+      contextLostTimer = setInterval(() => { stepTimeline(0.1); }, 100);
+    }
+  },
+  onContextRestored: () => {
+    stopContextFallback();
+    last = performance.now();
+    if (loop) loop.resume();
+  },
+  onDispose: () => {
+    stopContextFallback();
+    window.removeEventListener('resize', layout);
+    stage.removeEventListener('pointerdown', onStageTap);
+  }
+});
+renderer.setClearColor(0x000000, 0);
+
+const scene = new THREE.Scene();
+scene.background = null;
+
+const camera = new THREE.PerspectiveCamera(34, 1, 1, 400);
+const camPos = new THREE.Vector3(0, 14, 52);
+const camLook = new THREE.Vector3(0, 6.2, 0);
+
+// Clean, bright studio lighting so characters & pedestals pop cleanly on the blue gradient
+scene.add(new THREE.AmbientLight(0xFFFFFF, 0.38));
+scene.add(new THREE.HemisphereLight(0xE0F2FE, 0x0A2563, 0.95));
+const keyLight = new THREE.DirectionalLight(0xFFFBEB, 0.92);
+keyLight.position.set(-20, 48, 36);
+scene.add(keyLight);
+
+const rimLight = new THREE.DirectionalLight(0x7DD3FC, 0.45);
+rimLight.position.set(24, 24, -30);
+scene.add(rimLight);
+
+const cube = new THREE.BoxGeometry(1, 1, 1);
+const plate = new THREE.BoxGeometry(1, 1, 0.28);
+const zGeo = new THREE.BoxGeometry(0.92, 0.92, 0.92);
+const shadowDiscGeo = new THREE.CircleGeometry(4.4, 24);
+shadowDiscGeo.rotateX(-Math.PI / 2);
+const shadowDiscMat = new THREE.MeshBasicMaterial({
+  color: 0x03113A,
+  transparent: true,
+  opacity: 0.34,
+  depthWrite: false,
+});
+
+const M4 = new THREE.Matrix4();
+const COL = new THREE.Color();
+const V = new THREE.Vector3();
+const matCache = {};
+const MT = (hex, emHex) => {
+  const k = hex + '_' + (emHex || 0);
+  if (!matCache[k]) {
+    matCache[k] = new THREE.MeshStandardMaterial({
+      color: hex,
+      roughness: 0.48,
+      metalness: emHex ? 0.16 : 0.06,
+      emissive: emHex || 0x000000,
+      emissiveIntensity: emHex ? 0.28 : 0,
+    });
+  }
+  return matCache[k];
+};
+
+function mergedBoxes(list) {
+  const P = [], N = [], C = [], I = [], cc = new THREE.Color();
+  let off = 0;
+  list.forEach(([w, h, d, x, y, z, colHex]) => {
+    const g = cube.clone();
+    g.scale(w, h, d);
+    g.translate(x, y, z);
+    cc.setHex(colHex);
+    const p = g.attributes.position.array, n = g.attributes.normal.array, ix = g.index.array, vc = p.length / 3;
+    for (let i = 0; i < p.length; i++) { P.push(p[i]); N.push(n[i]); }
+    for (let i = 0; i < vc; i++) C.push(cc.r, cc.g, cc.b);
+    for (let i = 0; i < ix.length; i++) I.push(ix[i] + off);
+    off += vc;
+    g.dispose();
+  });
+  const G = new THREE.BufferGeometry();
+  G.setAttribute('position', new THREE.Float32BufferAttribute(P, 3));
+  G.setAttribute('normal', new THREE.Float32BufferAttribute(N, 3));
+  G.setAttribute('color', new THREE.Float32BufferAttribute(C, 3));
+  G.setIndex(I);
+  return G;
+}
+
+const INST_MAT = new THREE.MeshStandardMaterial({ color: 0xFFFFFF, roughness: 0.44, metalness: 0.05 });
+
+/* ---------- Minimal Gold Crown ---------- */
+const crownMesh = (function buildCrown() {
+  const L = [];
+  const g = 0xFFD426, gem = 0xEF4444, gem2 = 0x38BDF8;
+  L.push([3.0, 0.85, 3.0, 0, 0.42, 0, g]);
+  [-1.08, 1.08].forEach((x) => [-1.08, 1.08].forEach((z) => L.push([0.8, 0.95, 0.8, x, 1.32, z, g])));
+  L.push([0.7, 0.7, 0.35, 0, 0.5, 1.55, gem]);
+  L.push([0.7, 0.7, 0.35, -1.0, 0.5, 1.55, gem2]);
+  L.push([0.7, 0.7, 0.35, 1.0, 0.5, 1.55, gem2]);
+  const m = new THREE.Mesh(mergedBoxes(L), new THREE.MeshStandardMaterial({
+    vertexColors: true, roughness: 0.24, metalness: 0.45, emissive: 0xB45309, emissiveIntensity: 0.24
+  }));
+  m.visible = false;
+  scene.add(m);
+  return m;
+})();
+
+/* ---------- Light Sparkle Accent (Kept minimal so scores stay crisp) ---------- */
+const CONF_N = 32;
+const confMesh = new THREE.InstancedMesh(cube, new THREE.MeshBasicMaterial({ color: 0xffffff }), CONF_N);
+confMesh.frustumCulled = false;
+confMesh.count = 0;
+scene.add(confMesh);
+const CONF_COLS = [0xFFD426, 0x7DD3FC, 0xFFFFFF, 0x4ADE80];
+const bits = [];
+for (let i = 0; i < CONF_N; i++) bits.push({ x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, rx: 0, ry: 0, l: 0, c: CONF_COLS[i % CONF_COLS.length] });
+
+function burst(x, y, z, count, speed) {
+  if (reduce) return;
+  let n = 0;
+  for (let i = 0; i < CONF_N && n < count; i++) {
+    const b = bits[i];
+    if (b.l <= 0) {
+      n++;
+      const a = R() * Math.PI * 2;
+      const sp = (0.35 + R() * 0.6) * (speed || 15);
+      b.x = x + (R() - 0.5) * 1.8;
+      b.y = y;
+      b.z = z + (R() - 0.5) * 1.5;
+      b.vx = Math.cos(a) * sp;
+      b.vz = Math.sin(a) * sp * 0.6;
+      b.vy = 10 + R() * 14;
+      b.rx = R() * 6;
+      b.ry = R() * 6;
+      b.l = 1.15 + R() * 0.55;
+      b.c = CONF_COLS[(i + Math.floor(R() * 4)) % CONF_COLS.length];
+    }
+  }
+}
+
+function stepConfetti(dt) {
+  let active = 0;
+  const Q = new THREE.Quaternion(), E = new THREE.Euler(), S = new THREE.Vector3(), P = new THREE.Vector3();
+  for (let i = 0; i < CONF_N; i++) {
+    const b = bits[i];
+    if (b.l > 0) {
+      b.l -= dt;
+      b.vy -= 26 * dt;
+      b.vx *= Math.exp(-1.4 * dt);
+      b.vz *= Math.exp(-1.4 * dt);
+      b.x += b.vx * dt;
+      b.y = Math.max(0.2, b.y + b.vy * dt);
+      b.z += b.vz * dt;
+      b.rx += dt * 7;
+      b.ry += dt * 5;
+      if (b.l > 0) {
+        const sc = Math.min(1, b.l * 2.5) * 0.34;
+        P.set(b.x, b.y, b.z);
+        E.set(b.rx, b.ry, 0);
+        Q.setFromEuler(E);
+        S.set(sc * 1.3, sc * 0.6, sc);
+        M4.compose(P, Q, S);
+        confMesh.setMatrixAt(active, M4);
+        confMesh.setColorAt(active, COL.setHex(b.c));
+        active++;
+      }
+    }
+  }
+  confMesh.count = active;
+  confMesh.visible = active > 0;
+  if (active > 0) {
+    confMesh.instanceMatrix.needsUpdate = true;
+    if (confMesh.instanceColor) confMesh.instanceColor.needsUpdate = true;
+  }
+}
+
+/* ---------- Voxel Character Rig Builder ---------- */
+function partMesh(cells, pv, seed) {
+  const list = [];
+  cells.forEach((c, k) => {
+    const [x, y, z] = k.split(',').map(Number);
+    const hidden =
+      cells.has((x + 1) + ',' + y + ',' + z) && cells.has((x - 1) + ',' + y + ',' + z) &&
+      cells.has(x + ',' + (y + 1) + ',' + z) && cells.has(x + ',' + (y - 1) + ',' + z) &&
+      cells.has(x + ',' + y + ',' + (z + 1)) && cells.has(x + ',' + y + ',' + (z - 1));
+    if (!hidden) list.push([x, y, z, c]);
+  });
+  const mesh = new THREE.InstancedMesh(cube, INST_MAT, list.length);
+  list.forEach(([x, y, z, c], j) => {
+    M4.makeTranslation(x + 0.5 - pv[0], y + 0.5 - pv[1], z + 0.5 - pv[2]);
+    mesh.setMatrixAt(j, M4);
+    COL.setHex(c).multiplyScalar(0.94 + hash(x + seed, y, z) * 0.08);
+    mesh.setColorAt(j, COL);
+  });
+  if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+  return mesh;
+}
+function plateMesh(px, zLayer) {
+  const pv = PIVOT.head;
+  const mesh = new THREE.InstancedMesh(plate, INST_MAT, px.length);
+  px.forEach(([x, y, c], j) => {
+    M4.makeTranslation(x + 0.5 - pv[0], y + 0.5 - pv[1], zLayer + 1 + 0.14 - pv[2]);
+    mesh.setMatrixAt(j, M4);
+    COL.setHex(c);
+    mesh.setColorAt(j, COL);
+  });
+  if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+  mesh.visible = false;
+  return mesh;
+}
+function makeZ() {
+  const mesh = new THREE.InstancedMesh(zGeo, INST_MAT, ZPX.length);
+  ZPX.forEach(([x, y], j) => {
+    M4.makeTranslation(x - 1.5, y - 1.5, 0);
+    mesh.setMatrixAt(j, M4);
+    COL.setHex(ZCOL);
+    mesh.setColorAt(j, COL);
+  });
+  if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+  const g = new THREE.Group();
+  g.add(mesh);
+  g.visible = false;
+  return g;
+}
+function setExpr(a, e) {
+  if (!a.eyes[e] || !a.mouth[e]) return;
+  if (a.expr) {
+    if (a.eyes[a.expr]) a.eyes[a.expr].visible = false;
+    if (a.mouth[a.expr]) a.mouth[a.expr].visible = false;
+    if (a.fx[a.expr]) a.fx[a.expr].visible = false;
+  }
+  if (a.eyes.blink) a.eyes.blink.visible = false;
+  a.expr = e;
+  a.eyes[e].visible = true;
+  a.mouth[e].visible = true;
+  if (a.fx[e]) a.fx[e].visible = true;
+}
+
+/* ---------- Rank Podium Slots (#3 Left, #1 Center-Left, #2 Center-Right, #4 Right) ---------- */
+const SLOT_POS = {
+  1: { x: -4.2, z: 1.0 },
+  2: { x: 4.2, z: 0.6 },
+  3: { x: -12.6, z: -0.4 },
+  4: { x: 12.6, z: -0.8 },
+};
+const RANK_COLORS = {
+  1: { body: 0x1D4ED8, trim: 0xFFD426, cap: 0xFEF08A, em: 0xB45309 },
+  2: { body: 0x1E40AF, trim: 0xE2E8F0, cap: 0xF8FAFC, em: 0x475569 },
+  3: { body: 0x1E3A8A, trim: 0xFB923C, cap: 0xFED7AA, em: 0x7C2D12 },
+  4: { body: 0x0F296E, trim: 0x64748B, cap: 0x94A3B8, em: 0x1E293B },
+};
+
+const CHAR_SCA = 0.34;
+const FRONT_Z = 7.4;
+let actors = [];
+let sceneCfg = null;
+let seqT = 0;
+let beatsFired = { b4: false, b3: false, b2: false, b1: false, crown: false, settled: false, done: false };
+let crownHolder = null;
+const crownPos = new THREE.Vector3(0, 22, 0);
+const crownFrom = new THREE.Vector3(0, 22, 0);
+let crownFlyT = 0;
+let last = 0;
+let clock = 0;
+let reducedHoldT = 0;
+
+function notifyHub(type) {
+  if (window.parent && window.parent !== window) {
+    try {
+      window.parent.postMessage({ source: 'voxel-party-game', type }, '*');
+    } catch (e) {}
+  }
+}
+
+function notifyPodiumSettled() {
+  if (beatsFired.settled) return;
+  beatsFired.settled = true;
+  notifyHub('party:podium-settled');
+}
+
+function notifyPodiumDone() {
+  if (beatsFired.done) return;
+  beatsFired.done = true;
+  notifyHub('party:podium-done');
+}
+
+function makePedestal(rank) {
+  const rc = RANK_COLORS[rank] || RANK_COLORS[4];
+  const grp = new THREE.Group();
+
+  const shadow = new THREE.Mesh(shadowDiscGeo, shadowDiscMat);
+  shadow.position.y = 0.02;
+
+  const col = new THREE.Mesh(cube, MT(rc.body));
+  col.scale.set(5.4, 1, 5.4);
+  col.position.y = 0.5;
+
+  const collar = new THREE.Mesh(cube, MT(rc.trim, rc.em));
+  collar.scale.set(5.9, 0.5, 5.9);
+  collar.position.y = 1.4;
+
+  const cap = new THREE.Mesh(cube, MT(rc.cap));
+  cap.scale.set(5.5, 0.24, 5.5);
+  cap.position.y = 1.75;
+
+  grp.add(shadow, col, collar, cap);
+  scene.add(grp);
+  return { grp, col, collar, cap, rc };
+}
+
+function setPedestalHeight(ped, h) {
+  const colH = Math.max(0.7, h - 0.74);
+  ped.col.scale.y = colH;
+  ped.col.position.y = colH * 0.5;
+  ped.collar.position.y = colH + 0.22;
+  ped.cap.position.y = colH + 0.54;
+  return colH + 0.66;
+}
+
+function clearActors() {
+  actors.forEach((a) => {
+    scene.remove(a.root, a.ped.grp);
+    a.root.traverse((o) => { if (o.isInstancedMesh) o.dispose(); });
+    a.tag.remove();
+  });
+  actors = [];
+  crownHolder = null;
+  crownMesh.visible = false;
+}
+
+function scr(x, y, z) {
+  V.set(x, y, z).project(camera);
+  return [(V.x + 1) * 0.5 * window.innerWidth, (1 - V.y) * 0.5 * window.innerHeight];
+}
+
+function triggerNumberBump(el) {
+  if (!el) return;
+  el.classList.remove('bump');
+  void el.offsetWidth;
+  el.classList.add('bump');
+  clearTimeout(el._bumpTimer);
+  el._bumpTimer = setTimeout(() => el.classList.remove('bump'), 220);
+}
+
+function pointsToHeight(pts) {
+  return 1.2 + Math.min(pts, 15) * 0.36;
+}
+
+const TAP_EXPRS = ['smug', 'wink', 'fierce', 'surprised', 'panic', 'happy', 'dizzy'];
+
+function updateMatchPill(cfg) {
+  if (!cfg || (!cfg.gameCount && !cfg.isFinal)) {
+    matchPillEl.hidden = true;
+    return;
+  }
+  matchPillEl.hidden = false;
+  if (cfg.isFinal) {
+    matchPillEl.className = 'final';
+    const top = Array.isArray(cfg.standings) ? cfg.standings[0] : null;
+    const winText = top
+      ? top.roleTag === 'YOU'
+        ? 'You Win!'
+        : top.roleTag === 'P1'
+          ? 'Player 1 Wins!'
+          : top.roleTag === 'P2'
+            ? 'Player 2 Wins!'
+            : `${top.label || 'Champion'} Wins!`
+      : '';
+    matchPillEl.textContent = winText ? `Final Standings · ${winText}` : 'Final Standings';
+  } else {
+    matchPillEl.className = '';
+    const m = cfg.matchNumber || 1;
+    const total = cfg.gameCount || 3;
+    matchPillEl.textContent = `Match ${m} / ${total}`;
+  }
+}
+
+function buildPodiumScene(cfg) {
+  sceneCfg = cfg;
+  clearActors();
+  updateMatchPill(cfg);
+  seqT = reduce ? 10 : 0;
+  reducedHoldT = 0;
+  beatsFired = { b4: false, b3: false, b2: false, b1: false, crown: false, settled: false, done: false };
+  crownFlyT = 0;
+
+  const list = Array.isArray(cfg.standings) ? cfg.standings : [];
+  if (!list.length) return;
+
+  const ordered = list.slice().sort((a, b) => {
+    const sa = SLOT_POS[a.totalRank] || SLOT_POS[1];
+    const sb = SLOT_POS[b.totalRank] || SLOT_POS[1];
+    return sa.x - sb.x;
+  });
+
+  ordered.forEach((entry, idx) => {
+    const ai = Math.abs(Number(entry.animalIndex) || 0) % ANIMALS.length;
+    const animal = ANIMALS[ai];
+    const parts = build(animal.make, animal.pal);
+    const root = new THREE.Group();
+    root.rotation.order = 'YXZ';
+    scene.add(root);
+
+    const g = {};
+    ['body', 'legL', 'legR', 'armL', 'armR', 'head'].forEach((n) => {
+      g[n] = new THREE.Group();
+      if (parts[n]) g[n].add(partMesh(parts[n], PIVOT[n], ai * 97 + idx));
+    });
+    Object.keys(g).forEach((n) => {
+      const par = PARENT[n], pv = PIVOT[n];
+      if (par) {
+        const pp = PIVOT[par];
+        g[n].position.set(pv[0] - pp[0], pv[1] - pp[1], pv[2] - pp[2]);
+        g[par].add(g[n]);
+      } else {
+        g[n].position.set(pv[0], pv[1], pv[2]);
+        root.add(g[n]);
+      }
+      g[n].userData.base = g[n].position.clone();
+    });
+
+    const f0 = Object.assign({ ey: 14, my: 10, ez: 3, mz: 3 }, animal.face || {});
+    const eyes = {}, mouth = {}, fx = {};
+    EXPRS.concat([['blink']]).forEach(([e]) => {
+      eyes[e] = plateMesh(eyesFor(e, f0.ey), f0.ez);
+      g.head.add(eyes[e]);
+      if (e !== 'blink') {
+        mouth[e] = plateMesh(mouthFor(e, f0.my), f0.mz);
+        g.head.add(mouth[e]);
+        const px = fxFor(e, f0.ey, f0.my);
+        if (px.length) {
+          fx[e] = plateMesh(px, 3);
+          g.head.add(fx[e]);
+        }
+      }
+    });
+    const zz = animal.expr === 'sleepy' ? makeZ() : null;
+    if (zz) g.head.add(zz);
+
+    const slot = SLOT_POS[entry.totalRank] || SLOT_POS[idx + 1];
+    const startH = pointsToHeight(entry.prevPoints);
+    const endH = pointsToHeight(entry.totalPoints);
+
+    const ped = makePedestal(entry.totalRank);
+    ped.grp.position.set(slot.x, 0, slot.z);
+    const initialTopY = setPedestalHeight(ped, reduce ? endH : startH);
+
+    // Score + character name & role tag anchored cleanly above each character
+    const tag = document.createElement('div');
+    tag.className = 'p-tag' + (reduce && entry.totalRank === 1 ? ' is-leader' : '');
+    const shownPts = reduce ? entry.totalPoints : entry.prevPoints;
+    const roleTag = entry.roleTag || (entry.isHuman ? 'YOU' : 'BOT');
+    const roleCls = roleTag === 'YOU' || roleTag === 'P1' ? ' is-p1' : roleTag === 'P2' ? ' is-p2' : '';
+    const charName = entry.label || animal.name;
+    tag.innerHTML = `<span class="p-pts">${shownPts}</span><span class="p-name"><span></span><span class="p-role${roleCls}">${roleTag}</span></span>`;
+    tag.querySelector('.p-name span').textContent = charName;
+    if (!reduce) tag.style.opacity = '0';
+    tagsEl.appendChild(tag);
+
+    const ph = idx * 1.45;
+    const frontX = slot.x;
+    const frontZ = FRONT_Z;
+    const gain = Math.max(0, Number(entry.totalPoints || 0) - Number(entry.prevPoints || 0));
+    const actor = {
+      entry,
+      idx,
+      animal,
+      root,
+      g,
+      eyes,
+      mouth,
+      fx,
+      zz,
+      ped,
+      tag,
+      ptsEl: tag.querySelector('.p-pts'),
+      expr: null,
+      blinkIn: 1.5 + R() * 2,
+      bl: 0,
+      ph,
+      phase: reduce ? 'onPedestal' : 'waitingDrop',
+      dropAt: 0.05 + idx * 0.12,
+      dropT: 0,
+      jumpT: 0,
+      jumpDur: entry.roundPoints === 3 ? 0.44 : 0.40,
+      frontX,
+      frontZ,
+      pedX: slot.x,
+      pedZ: slot.z,
+      x: reduce ? slot.x : frontX,
+      y: reduce ? initialTopY : 24,
+      z: reduce ? slot.z : frontZ,
+      pedH: reduce ? endH : startH,
+      targetPedH: reduce ? endH : startH,
+      topY: initialTopY,
+      shownPts,
+      countFromPts: entry.prevPoints,
+      countDur: gain > 0 ? Math.max(0.32, gain * 0.22) : 0.25,
+      countT: reduce ? 1 : 0,
+      q: 0,
+      qv: 0,
+      hop: 0,
+      hopV: 0,
+      spin: 0,
+      scored: reduce,
+      tapT: 0,
+      tapIdx: 0,
+      tapExpr: null,
+      c: createRigAnim(ph),
+      tgt: defaultPoseTarget(),
+    };
+    if (!reduce) root.visible = false;
+    setExpr(actor, animal.expr || 'neutral');
+    actors.push(actor);
+  });
+
+  if (reduce) {
+    crownHolder = actors.find((a) => a.entry.totalRank === 1) || actors[0];
+    crownMesh.visible = true;
+    beatsFired = { b4: true, b3: true, b2: true, b1: true, crown: true, settled: false, done: false };
+  }
+}
+
+function startActorJump(roundRank) {
+  const a = actors.find((x) => x.entry.roundRank === roundRank);
+  if (!a || a.phase === 'jumping' || a.phase === 'onPedestal') return;
+  a.phase = 'jumping';
+  a.jumpT = 0;
+  if (a.entry.roundPoints === 3) a.spin = Math.PI * 2;
+  SFX.jump(4 - roundRank);
+}
+
+function awardScoreOnLand(a) {
+  if (a.scored) return;
+  a.scored = true;
+  a.targetPedH = pointsToHeight(a.entry.totalPoints);
+  a.countFromPts = a.entry.prevPoints;
+  a.countT = 0;
+  a.q = -0.34;
+  a.qv = 10;
+
+  const pts = a.entry.roundPoints;
+  if (pts === 3) {
+    a.hopV = 14;
+    burst(a.pedX, a.topY + 5, a.pedZ, 12, 18);
+    SFX.win1();
+  } else if (pts === 2) {
+    a.hopV = 9.5;
+    burst(a.pedX, a.topY + 4, a.pedZ, 7, 14);
+    SFX.rise(2);
+  } else if (pts === 1) {
+    a.hopV = 7.2;
+    SFX.rise(1);
+  } else {
+    a.q = 0.25;
+    SFX.tick();
+  }
+}
+
+function triggerCrownReveal() {
+  if (beatsFired.crown) return;
+  beatsFired.crown = true;
+  const leader = actors.find((a) => a.entry.totalRank === 1) || actors[0];
+  if (!leader) return;
+  actors.forEach((a) => {
+    a.tag.classList.toggle('is-leader', a === leader);
+  });
+  crownHolder = leader;
+  crownFrom.set(leader.pedX, leader.topY + 21, leader.pedZ);
+  crownFlyT = 0.54;
+  crownMesh.visible = true;
+  SFX.crown();
+  if (sceneCfg && sceneCfg.isFinal) {
+    SFX.confetti();
+    burst(leader.pedX, leader.topY + 9, leader.pedZ, 22, 18);
+  }
+}
+
+function stepTimeline(dt) {
+  if (!sceneCfg) return;
+  if (reduce) {
+    reducedHoldT += dt;
+    if (reducedHoldT >= 0.8 && !beatsFired.settled) notifyPodiumSettled();
+    if (!sceneCfg.isFinal && reducedHoldT >= 4.0) notifyPodiumDone();
+    return;
+  }
+  seqT += dt;
+  // Unhurried full sequence: drop-in -> 4th -> 3rd -> 2nd -> 1st -> crown -> full celebration
+  if (seqT >= 0.90 && !beatsFired.b4) { beatsFired.b4 = true; startActorJump(4); }
+  if (seqT >= 1.70 && !beatsFired.b3) { beatsFired.b3 = true; startActorJump(3); }
+  if (seqT >= 2.50 && !beatsFired.b2) { beatsFired.b2 = true; startActorJump(2); }
+  if (seqT >= 3.30 && !beatsFired.b1) { beatsFired.b1 = true; startActorJump(1); }
+  if (seqT >= 4.55 && !beatsFired.crown) triggerCrownReveal();
+  if (seqT >= 5.25 && !beatsFired.settled) notifyPodiumSettled();
+
+  // Intermediate rounds advance cleanly after full celebration; Final Standings stays open until Continue
+  if (!sceneCfg.isFinal && seqT >= 9.20) {
+    notifyPodiumDone();
+  }
+}
+
+function stepActor(a, dt, t) {
+  a.pedH += (a.targetPedH - a.pedH) * (1 - Math.exp(-9.5 * dt));
+  a.ped.grp.position.set(a.pedX, 0, a.pedZ);
+  a.topY = setPedestalHeight(a.ped, a.pedH);
+
+  // Add smoothly onto the existing score number on landing
+  if (a.scored && a.countT < 1) {
+    a.countT = Math.min(1, a.countT + dt / a.countDur);
+    const cur = Math.round(a.countFromPts + (a.entry.totalPoints - a.countFromPts) * a.countT);
+    if (cur !== a.shownPts) {
+      a.shownPts = cur;
+      a.ptsEl.textContent = String(cur);
+      triggerNumberBump(a.ptsEl);
+    }
+  }
+
+  if (a.hopV !== 0 || a.hop > 0) {
+    a.hopV -= 46 * dt;
+    a.hop += a.hopV * dt;
+    if (a.hop <= 0) {
+      if (a.hopV < -6) a.qv = 8;
+      a.hop = 0;
+      a.hopV = 0;
+    }
+  }
+  a.qv += (-150 * a.q - 11 * a.qv) * dt;
+  a.q += a.qv * dt;
+
+  const c = a.c, tgt = a.tgt;
+  Object.assign(tgt, defaultPoseTarget());
+  let ex = a.animal.expr || 'neutral';
+  let rate = 18;
+  let yaw = 0;
+  let extraY = 0;
+
+  if (a.phase === 'waitingDrop') {
+    if (seqT >= a.dropAt) {
+      a.phase = 'dropping';
+      a.dropT = 0;
+      a.root.visible = true;
+      a.tag.style.opacity = '1';
+      a.x = a.frontX;
+      a.z = a.frontZ;
+      a.y = 24;
+    } else {
+      return;
+    }
+  }
+
+  if (a.phase === 'dropping') {
+    a.dropT += dt;
+    const u = cl(a.dropT / 0.26, 0, 1);
+    const ease = u * u;
+    a.x = a.frontX;
+    a.z = a.frontZ;
+    a.y = 24 * (1 - ease);
+    tgt.armL_z = 2.4;
+    tgt.armR_z = 2.4;
+    tgt.headPitch = -0.18;
+    ex = 'surprised';
+    rate = 26;
+    if (u >= 1) {
+      a.phase = 'frontIdle';
+      a.y = 0;
+      a.q = -0.32;
+      a.qv = 10;
+      SFX.land();
+    }
+  } else if (a.phase === 'frontIdle') {
+    a.x = a.frontX;
+    a.z = a.frontZ;
+    a.y = 0;
+    poseIdle(c, tgt, t, dt, { baseY: 0.14, breathAmp: 0.2, armOut: 1.0, lookAmp: 0.45 });
+  } else if (a.phase === 'jumping') {
+    a.jumpT += dt;
+    const u = cl(a.jumpT / a.jumpDur, 0, 1);
+    const easeX = 1 - Math.pow(1 - u, 1.4);
+    const arcH = a.entry.roundPoints === 3 ? 11.0 : 8.0;
+    a.x = a.frontX + (a.pedX - a.frontX) * easeX;
+    a.z = a.frontZ + (a.pedZ - a.frontZ) * easeX;
+    a.y = a.topY * u + Math.sin(u * Math.PI) * arcH;
+    const tuck = Math.sin(u * Math.PI);
+    tgt.armL_z = 2.2 * tuck + 0.5;
+    tgt.armR_z = 2.2 * tuck + 0.5;
+    tgt.legL_x = -0.6 * tuck;
+    tgt.legR_x = 0.5 * tuck;
+    ex = a.entry.roundPoints === 3 ? 'wink' : 'happy';
+    rate = 24;
+    if (u >= 1) {
+      a.phase = 'onPedestal';
+      a.x = a.pedX;
+      a.z = a.pedZ;
+      a.y = a.topY;
+      a.spin = 0;
+      awardScoreOnLand(a);
+    }
+  } else {
+    a.x = a.pedX;
+    a.z = a.pedZ;
+    a.y = a.topY;
+    a.spin *= Math.exp(-7 * dt);
+
+    a.tapT = Math.max(0, a.tapT - dt);
+    if (a.tapT > 0) {
+      const tp = Math.sin((a.tapT / 0.8) * Math.PI);
+      tgt.armL_z = 2.3 * tp + 0.5;
+      tgt.armR_z = 2.3 * tp + 0.5;
+      tgt.headPitch = -0.15 * tp;
+      ex = a.tapExpr || 'smug';
+      rate = 26;
+    } else if (!beatsFired.crown) {
+      if (a.entry.roundPoints >= 2) {
+        poseWin(c, tgt, t);
+        ex = a.entry.roundPoints === 3 ? 'happy' : 'smug';
+        extraY = a.entry.roundPoints === 3 ? Math.abs(Math.sin(t * 5.8 + a.ph)) * 1.1 : 0;
+        rate = 20;
+      } else if (a.entry.roundPoints === 1) {
+        poseIdle(c, tgt, t, dt, { baseY: 0.14, breathAmp: 0.2, armOut: 1.1, lookAmp: 0.3 });
+        ex = 'happy';
+      } else {
+        poseStun(c, tgt, t);
+        tgt.lean = 0.2;
+        tgt.headPitch = 0.24;
+        ex = 'dizzy';
+        rate = 14;
+      }
+    } else {
+      const r = a.entry.totalRank;
+      if (r === 1) {
+        poseWin(c, tgt, t);
+        ex = 'happy';
+        extraY = reduce ? 0 : Math.abs(Math.sin(t * 5.0 + a.ph)) * 1.2;
+        rate = 20;
+      } else if (r === 2) {
+        poseIdle(c, tgt, t, dt, { baseY: 0.16, breathAmp: 0.22, armOut: 1.0, lookAmp: 0.2 });
+        ex = 'cool';
+      } else if (r === 3) {
+        poseIdle(c, tgt, t, dt, { baseY: 0.14, breathAmp: 0.2, armOut: 1.15, lookAmp: 0.3 });
+        ex = 'happy';
+      } else {
+        poseIdle(c, tgt, t, dt, { baseY: -0.05, breathAmp: 0.16, armOut: 0.75, lookAmp: 0.2 });
+        tgt.lean = 0.18;
+        tgt.headPitch = 0.18;
+        ex = 'neutral';
+        rate = 14;
+      }
+    }
+  }
+
+  setExpr(a, ex);
+  a.blinkIn -= dt;
+  if (a.blinkIn < 0) { a.blinkIn = 2 + R() * 2.8; a.bl = 0.11; }
+  a.bl -= dt;
+  const blink = a.bl > 0 && BLINKS[ex] && a.tapT <= 0 && a.phase !== 'dropping';
+  if (blink && a.eyes.blink) {
+    if (a.eyes[ex]) a.eyes[ex].visible = false;
+    a.eyes.blink.visible = true;
+  }
+
+  stepRigAnim(c, a.g, tgt, dt, rate);
+
+  const totalY = a.y + a.hop + extraY;
+  a.root.position.set(a.x, totalY, a.z);
+  const jumpSpin = a.phase === 'jumping' ? cl(a.jumpT / a.jumpDur, 0, 1) * a.spin : a.spin;
+  a.root.rotation.set(0, yaw + jumpSpin, 0);
+  const sy = cl(c.sy * (1 - 0.45 * a.q), 0.55, 1.45);
+  const sz = cl(c.sz * (1 + 0.25 * a.q), 0.65, 1.45);
+  const sx = 1 / Math.sqrt(sy * sz);
+  a.root.scale.set(CHAR_SCA * sx, CHAR_SCA * sy, CHAR_SCA * sz);
+  a.root.updateMatrixWorld(true);
+
+  if (a.zz) {
+    const on = a.expr === 'sleepy';
+    a.zz.visible = on;
+    if (on) {
+      const ph = (t * 0.6 + a.ph) % 1;
+      a.zz.position.set(4 + ph * 3, 9 + ph * 7, 0);
+      a.zz.scale.setScalar(0.4 + ph * 0.5);
+    }
+  }
+
+  // Anchor number cleanly above head (and clear of crown when worn)
+  const tagOffset = a === crownHolder && crownMesh.visible ? 11.8 : 9.8;
+  const [px, py] = scr(a.x, totalY + tagOffset, a.z);
+  a.tag.style.transform = `translate(${px}px, ${py}px) translate(-50%, -100%)`;
+}
+
+function layout() {
+  const w = Math.max(1, window.innerWidth), h = Math.max(1, window.innerHeight);
+  camera.aspect = w / h;
+  const tanHalfH = Math.tan(THREE.MathUtils.degToRad(camera.fov * 0.5));
+  const distForWidth = 21.5 / (tanHalfH * Math.max(0.75, camera.aspect));
+  const dist = Math.max(58, distForWidth);
+  camPos.set(0, 15.0 + dist * 0.14, dist);
+  camLook.set(0, 7.6, 0.5);
+  camera.updateProjectionMatrix();
+  renderer.setSize(w, h);
+}
+
+function onStageTap(e) {
+  audio.wake();
+  if (!actors.length) return;
+  const cx = e.clientX, cy = e.clientY;
+  let best = null, bd = 95;
+  actors.forEach((a) => {
+    if (a.phase !== 'onPedestal') return;
+    const [px, py] = scr(a.x, a.topY + 4.8, a.z);
+    const d = Math.hypot(cx - px, cy - py);
+    if (d < bd) { bd = d; best = a; }
+  });
+  if (best) {
+    best.tapIdx = (best.tapIdx + 1) % TAP_EXPRS.length;
+    best.tapExpr = TAP_EXPRS[best.tapIdx];
+    best.tapT = 0.8;
+    best.hopV = 12;
+    best.q = -0.28;
+    SFX.tap(0.85 + best.idx * 0.14);
+  }
+}
+
+function tick(ms) {
+  const rawDt = last ? (ms - last) / 1000 : 0;
+  const dt = Math.max(0, Math.min(Number.isFinite(rawDt) ? rawDt : 0, 0.05));
+  last = ms;
+  clock += dt;
+
+  stepTimeline(dt);
+
+  for (let i = 0; i < actors.length; i++) stepActor(actors[i], dt, clock);
+
+  if (crownHolder && crownMesh.visible) {
+    const tx = crownHolder.x;
+    const ty = crownHolder.topY + crownHolder.hop + 9.2 + (reduce ? 0 : Math.sin(clock * 4) * 0.28);
+    const tz = crownHolder.z;
+    if (crownFlyT > 0) {
+      crownFlyT = Math.max(0, crownFlyT - dt);
+      const u = 1 - crownFlyT / 0.54;
+      const ease = 1 - Math.pow(1 - u, 3);
+      crownPos.set(
+        crownFrom.x + (tx - crownFrom.x) * ease,
+        crownFrom.y + (ty - crownFrom.y) * ease,
+        crownFrom.z + (tz - crownFrom.z) * ease
+      );
+    } else {
+      crownPos.set(tx, ty, tz);
+    }
+    crownMesh.position.copy(crownPos);
+    crownMesh.rotation.y = clock * 1.4;
+  }
+
+  const sway = reduce ? 0 : Math.sin(clock * 0.4) * 0.9;
+  camera.position.set(camPos.x + sway, camPos.y, camPos.z);
+  camera.lookAt(camLook);
+  camera.updateMatrixWorld();
+
+  stepConfetti(dt);
+  renderer.render(scene, camera);
+}
+
+stage.addEventListener('pointerdown', onStageTap);
+window.addEventListener('resize', layout);
+window.addEventListener('message', (e) => {
+  const d = e && e.data;
+  if (!d || d.source !== 'voxel-party-hub') return;
+  if (d.type === 'party:podium-replay' && sceneCfg) {
+    buildPodiumScene(sceneCfg);
+  }
+});
+
+window.addEventListener('keydown', () => audio.wake(), { passive: true });
+if (window.PartyBridge) {
+  PartyBridge.onMute((m) => {
+    audio.setMuted(m);
+    if (!m) audio.wake();
+  });
+  PartyBridge.onInit((cfg) => {
+    const isMuted = Boolean(cfg && cfg.muted);
+    audio.setMuted(isMuted);
+    if (!isMuted) audio.wake();
+    buildPodiumScene(cfg || {});
+  });
+}
+
+layout();
+loop = VS.createLoop(renderer, isSoftwareGl, tick);
+loop.start();
+})();
+</script>
+</body></html>
